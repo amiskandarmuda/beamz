@@ -44,4 +44,4 @@ publish:  ## Publish to PyPI (requires credentials)
 	uv run twine upload dist/*
 
 version:  ## Create new version release (usage: make version VERSION=0.1.X)
-	python release_version.py $(VERSION)
+	uv run python release_version.py $(VERSION)

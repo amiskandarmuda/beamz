@@ -32,7 +32,7 @@ from beamz.design.structures import (
     Sphere,
     Taper,
 )
-from beamz.devices.monitors import Monitor
+from beamz.devices.monitors import FieldMonitor, Monitor
 from beamz.devices.sources import GaussianSource, ModeSource
 from beamz.devices.sources.mode import solve_modes
 from beamz.devices.sources.signals import ramped_cosine
@@ -108,6 +108,7 @@ _exports = {
     "ModeSource": ModeSource,
     "GaussianSource": GaussianSource,
     # Monitors
+    "FieldMonitor": FieldMonitor,
     "Monitor": Monitor,
     # Signals
     "ramped_cosine": ramped_cosine,

@@ -25,7 +25,33 @@ cd beamz
 uv sync  # Installs all dependencies
 ```
 
+If you plan to contribute through a fork, use the workflow in [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## Development Workflow
+
+### Fork and Pull Request Flow
+
+```bash
+# Keep your local main branch aligned with the upstream project
+git checkout main
+git fetch upstream
+git pull --ff-only upstream main
+git push origin main
+
+# Create a short-lived branch for one logical change
+git checkout -b fix/short-description
+```
+
+When your change is ready:
+
+```bash
+make format
+make lint
+make test-fast
+git push -u origin fix/short-description
+```
+
+Then open a pull request from your fork branch into `QuentinWach/beamz:main`.
 
 ### Environment Management
 
@@ -146,7 +172,7 @@ All tool configurations are in `pyproject.toml`:
 make version VERSION=0.1.X
 
 # Or manually:
-python release_version.py 0.1.X
+uv run python release_version.py 0.1.X
 ```
 
 This will:
@@ -158,7 +184,7 @@ This will:
 
 ```bash
 export GITHUB_TOKEN=your_token_here
-python release_version.py 0.1.X --message "Release notes"
+uv run python release_version.py 0.1.X --message "Release notes"
 ```
 
 Options:

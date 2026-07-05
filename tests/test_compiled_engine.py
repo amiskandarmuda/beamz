@@ -7,6 +7,7 @@ from beamz import (
     LIGHT_SPEED,
     PML,
     Design,
+    FieldMonitor,
     GaussianSource,
     Material,
     ModeSource,
@@ -349,6 +350,171 @@ def test_compiled_dft_component_monitor_populated(small_sim_params):
     assert np.isfinite(hy_dft).all()
     assert np.max(np.abs(ez_dft)) > 0.0
     assert np.max(np.abs(hy_dft)) > 0.0
+    assert monitor._dft_accum["Ez"].dtype == np.complex64
+    assert monitor._dft_accum["Hy"].dtype == np.complex64
+    assert monitor._dft_weight_sum.dtype == np.float32
+
+
+def test_2d_field_monitor_dft_grid_shape_from_python_recording():
+    freq = 1.0
+    monitor = FieldMonitor(
+        center=(2.5, 2.0),
+        size=(3.0, 2.0),
+        freqs=[freq],
+        components=("Ez",),
+        dft_t_start=0.0,
+        dft_t_end=0.0,
+        dft_window="rect",
+        name="area_dft",
+    )
+    Ez = np.arange(25, dtype=np.float32).reshape(5, 5)
+    Hx = np.zeros_like(Ez)
+    Hy = np.zeros_like(Ez)
+
+    monitor.record_fields_2d(Ez, Hx, Hy, t=0.0, dx=1.0, dy=1.0, step=0)
+
+    assert monitor.monitor_type == "area"
+    assert monitor.area_shape == (2, 3)
+    np.testing.assert_allclose(
+        monitor.get_dft_component_grid("Ez"),
+        2.0 * Ez[1:3, 1:4][None, :, :],
+    )
+
+
+def test_compiled_2d_field_monitor_populates_single_rectangular_dft_grid(
+    small_sim_params,
+):
+    wl, dx, _dt, domain, _steps, t, signal = small_sim_params
+    design = Design(width=domain, height=domain, material=Material(permittivity=1.0))
+    source = GaussianSource(
+        position=(domain / 2, domain / 2),
+        width=wl / 6,
+        signal=signal,
+    )
+    freq = LIGHT_SPEED / wl
+    monitor = FieldMonitor(
+        center=(domain / 2, domain / 2),
+        size=(4 * dx, 3 * dx),
+        freqs=[freq],
+        components=("Ez",),
+        dft_t_start=0.0,
+        dft_t_end=float(t[59]),
+        dft_window="rect",
+        name="area_dft",
+    )
+    sim = Simulation(
+        design=design,
+        devices=[source, monitor],
+        boundaries=[PML(thickness=1.2 * wl)],
+        time=t,
+        resolution=dx,
+    )
+
+    sim.run_compiled(num_steps=60, progress=False)
+
+    dft = monitor.get_dft_component("Ez")
+    grid = monitor.get_dft_component_grid("Ez")
+    assert dft.shape == (1, 12)
+    assert grid.shape == (1, 3, 4)
+    assert np.isfinite(grid).all()
+    assert np.max(np.abs(grid)) > 0.0
+
+
+def test_compiled_dft_schedule_respects_interval_and_window(small_sim_params):
+    wl, dx, _dt, domain, _steps, t, signal = small_sim_params
+    design = Design(width=domain, height=domain, material=Material(permittivity=1.0))
+    source = GaussianSource(
+        position=(domain / 2, domain / 2), width=wl / 6, signal=signal
+    )
+    freq = LIGHT_SPEED / wl
+    dft_start_idx = 12
+    dft_end_idx = 39
+    monitor = Monitor(
+        start=(domain * 0.35, domain * 0.35),
+        end=(domain * 0.35, domain * 0.65),
+        record_fields=False,
+        dft_enabled=True,
+        dft_frequencies=[freq],
+        dft_components=("Ez",),
+        dft_t_start=float(t[dft_start_idx]),
+        dft_t_end=float(t[dft_end_idx]),
+        dft_window="rect",
+        dft_record_interval=3,
+    )
+    sim = Simulation(
+        design=design,
+        devices=[source, monitor],
+        boundaries=[PML(thickness=1.2 * wl)],
+        time=t,
+        resolution=dx,
+    )
+
+    sim.run_compiled(num_steps=60, progress=False)
+
+    expected = sum(
+        1
+        for step, t_val in enumerate(t[:60])
+        if (step % 3) == 0 and float(t[dft_start_idx]) <= float(t_val) <= float(t[dft_end_idx])
+    )
+    assert float(monitor._dft_weight_sum[0]) == pytest.approx(expected, abs=1e-6)
+
+
+def test_compiled_dft_recursive_oscillator_matches_python_monitor_accumulation(
+    small_sim_params,
+):
+    wl, dx, _dt, domain, _steps, t, signal = small_sim_params
+    freq = LIGHT_SPEED / wl
+    boundaries = [PML(thickness=1.2 * wl)]
+
+    def make_sim():
+        design = Design(
+            width=domain,
+            height=domain,
+            material=Material(permittivity=1.0),
+        )
+        source = GaussianSource(
+            position=(domain / 2, domain / 2), width=wl / 6, signal=signal
+        )
+        monitor = Monitor(
+            start=(domain * 0.35, domain * 0.35),
+            end=(domain * 0.35, domain * 0.65),
+            record_fields=False,
+            dft_enabled=True,
+            dft_frequencies=[freq],
+            dft_components=("Ez", "Hy"),
+            dft_t_start=0.0,
+            dft_t_end=float(t[59]),
+            dft_window="rect",
+            dft_record_interval=1,
+        )
+        sim = Simulation(
+            design=design,
+            devices=[source, monitor],
+            boundaries=boundaries,
+            time=t,
+            resolution=dx,
+        )
+        return sim, monitor
+
+    sim_python, mon_python = make_sim()
+    sim_compiled, mon_compiled = make_sim()
+
+    while sim_python.step():
+        pass
+    sim_compiled.run_compiled(num_steps=60, progress=False)
+
+    np.testing.assert_allclose(
+        mon_compiled.get_dft_component("Ez"),
+        mon_python.get_dft_component("Ez"),
+        rtol=5e-3,
+        atol=5e-4,
+    )
+    np.testing.assert_allclose(
+        mon_compiled.get_dft_component("Hy"),
+        mon_python.get_dft_component("Hy"),
+        rtol=5e-3,
+        atol=5e-4,
+    )
 
 
 def test_compiled_program_compiles_once(small_sim_params):
@@ -390,6 +556,9 @@ def test_compiled_program_compiles_once(small_sim_params):
         freq_flux_im=jnp.zeros((0, 0), dtype=jnp.float32),
         freq_phase_re=jnp.zeros((0, 0), dtype=jnp.float32),
         freq_phase_im=jnp.zeros((0, 0), dtype=jnp.float32),
+        dft_phase_re=jnp.zeros((0, 0), dtype=jnp.float32),
+        dft_phase_im=jnp.zeros((0, 0), dtype=jnp.float32),
+        dft_phase_ready=jnp.zeros((0, 0), dtype=bool),
         dft_vec_re=jnp.zeros((0, 0, 0, 0), dtype=jnp.float32),
         dft_vec_im=jnp.zeros((0, 0, 0, 0), dtype=jnp.float32),
         dft_weight_sum=jnp.zeros((0, 0), dtype=jnp.float32),
@@ -417,6 +586,9 @@ def test_compiled_program_compiles_once(small_sim_params):
         freq_flux_im=jnp.zeros((0, 0), dtype=jnp.float32),
         freq_phase_re=jnp.zeros((0, 0), dtype=jnp.float32),
         freq_phase_im=jnp.zeros((0, 0), dtype=jnp.float32),
+        dft_phase_re=jnp.zeros((0, 0), dtype=jnp.float32),
+        dft_phase_im=jnp.zeros((0, 0), dtype=jnp.float32),
+        dft_phase_ready=jnp.zeros((0, 0), dtype=bool),
         dft_vec_re=jnp.zeros((0, 0, 0, 0), dtype=jnp.float32),
         dft_vec_im=jnp.zeros((0, 0, 0, 0), dtype=jnp.float32),
         dft_weight_sum=jnp.zeros((0, 0), dtype=jnp.float32),
@@ -459,6 +631,9 @@ def test_compiled_jaxpr_has_no_host_callbacks(small_sim_params):
         freq_flux_im=jnp.zeros((0, 0), dtype=jnp.float32),
         freq_phase_re=jnp.zeros((0, 0), dtype=jnp.float32),
         freq_phase_im=jnp.zeros((0, 0), dtype=jnp.float32),
+        dft_phase_re=jnp.zeros((0, 0), dtype=jnp.float32),
+        dft_phase_im=jnp.zeros((0, 0), dtype=jnp.float32),
+        dft_phase_ready=jnp.zeros((0, 0), dtype=bool),
         dft_vec_re=jnp.zeros((0, 0, 0, 0), dtype=jnp.float32),
         dft_vec_im=jnp.zeros((0, 0, 0, 0), dtype=jnp.float32),
         dft_weight_sum=jnp.zeros((0, 0), dtype=jnp.float32),

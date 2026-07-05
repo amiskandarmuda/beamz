@@ -125,6 +125,7 @@ class Simulation:
         self._compiled_program_signature = None
         self._compiled_program_cache = {}
         self._compiled_monitor_state = None
+        self._modal_analysis_cache = None
 
     def step(self):
         """Perform one FDTD time step with correct Huygens source timing.
@@ -133,6 +134,7 @@ class Simulation:
         """
         if self.current_step >= self.num_steps:
             return False
+        self._invalidate_modal_cache()
 
         # Legacy devices (only have inject(), no inject_h/inject_e): inject before update
         self._inject_legacy_sources()
@@ -169,12 +171,9 @@ class Simulation:
         for device in self.devices:
             if not isinstance(device, Monitor):
                 continue
-            should_record = device.should_record(self.current_step)
-            dft_every_step = bool(
-                getattr(device, "dft_enabled", False)
-                and getattr(device, "dft_record_every_step", True)
-            )
-            if should_record or dft_every_step:
+            should_record = device.should_record(self.current_step, self.t)
+            do_dft = device._dft_should_accumulate(self.current_step, self.t)
+            if should_record or do_dft:
                 if not self.is_3d:
                     device.record_fields_2d(
                         self.fields.Ez,
@@ -202,6 +201,24 @@ class Simulation:
                         self.resolution,
                         self.current_step,
                     )
+
+    def _invalidate_modal_cache(self):
+        self._modal_analysis_cache = None
+
+    def _get_modal_analysis_cache(self):
+        if getattr(self, "_modal_analysis_cache", None) is None:
+            self._modal_analysis_cache = {
+                "dft_components": {},
+                "projections": {},
+                "monitor_waves": {},
+                "waves": {},
+            }
+        return self._modal_analysis_cache
+
+    @staticmethod
+    def _resolve_run_mode(kwargs) -> str:
+        debug_keys = ("animate_live", "save_video", "jupyter_live")
+        return "debug" if any(kwargs.get(key) is not None for key in debug_keys) else "perf"
 
     def _inject_h_sources(self):
         """Inject magnetic currents (M) into H-fields after H update."""
@@ -519,6 +536,7 @@ class Simulation:
         - Monitor results are accumulated in-loop and written back to Monitor objects.
         - Field history recording is optional and chunked via repeated compiled runs.
         """
+        self._invalidate_modal_cache()
         if self.thermal is not None and getattr(self.thermal, "enabled", True):
             raise NotImplementedError(
                 "run_compiled currently does not support thermal coupling."
@@ -604,6 +622,15 @@ class Simulation:
                         freq_phase_im=jnp.zeros(
                             (len(program.monitor_specs), max_freq), dtype=jnp.float32
                         ),
+                        dft_phase_re=jnp.zeros(
+                            (len(program.monitor_specs), max_freq), dtype=jnp.float32
+                        ),
+                        dft_phase_im=jnp.zeros(
+                            (len(program.monitor_specs), max_freq), dtype=jnp.float32
+                        ),
+                        dft_phase_ready=jnp.zeros(
+                            (len(program.monitor_specs), max_freq), dtype=bool
+                        ),
                         dft_vec_re=jnp.zeros(
                             (len(program.monitor_specs), 6, max_freq, max_points),
                             dtype=jnp.float32,
@@ -625,6 +652,9 @@ class Simulation:
                         freq_flux_im=jnp.zeros((0, 0), dtype=jnp.float32),
                         freq_phase_re=jnp.zeros((0, 0), dtype=jnp.float32),
                         freq_phase_im=jnp.zeros((0, 0), dtype=jnp.float32),
+                        dft_phase_re=jnp.zeros((0, 0), dtype=jnp.float32),
+                        dft_phase_im=jnp.zeros((0, 0), dtype=jnp.float32),
+                        dft_phase_ready=jnp.zeros((0, 0), dtype=bool),
                         dft_vec_re=jnp.zeros((0, 0, 0, 0), dtype=jnp.float32),
                         dft_vec_im=jnp.zeros((0, 0, 0, 0), dtype=jnp.float32),
                         dft_weight_sum=jnp.zeros((0, 0), dtype=jnp.float32),
@@ -1790,12 +1820,53 @@ class Simulation:
                         f"Reference monitor '{spec.reference_monitor}' must have dft_enabled=True."
                     )
 
-        dft_cache = {}
-        projection_cache = {}
-        waves = {}
-        for spec in port_map.values():
+        cache = self._get_modal_analysis_cache()
+        projection_cache = cache["projections"]
+        dft_cache = cache["dft_components"]
+        monitor_wave_cache = cache["monitor_waves"]
+        waves_cache = cache["waves"]
+        freq_key = tuple(float(f) for f in freqs.tolist())
+        request_key = (
+            tuple(
+                (
+                    spec.name,
+                    spec.monitor_name,
+                    spec.reference_monitor,
+                    spec.direction,
+                    spec.polarization,
+                    int(spec.mode_index),
+                )
+                for spec in port_map.values()
+            ),
+            freq_key,
+            bool(return_power),
+        )
+        cached_waves = waves_cache.get(request_key)
+        if cached_waves is not None:
+            return cached_waves
+
+        def _get_dft_component(monitor, component):
+            key = (monitor.name, component, freq_key)
+            if key not in dft_cache:
+                _, dft_cache[key] = self._sample_monitor_component_dft(
+                    monitor, component, frequencies=freqs
+                )
+            return dft_cache[key]
+
+        def _project_monitor_waves(spec, monitor):
+            key = (
+                spec.name,
+                monitor.name,
+                spec.direction,
+                spec.polarization,
+                int(spec.mode_index),
+                freq_key,
+            )
+            cached = monitor_wave_cache.get(key)
+            if cached is not None:
+                return cached
+
             parts = self._mode_components_for_port(spec)
-            main_monitor = monitor_by_name[spec.monitor_name]
             wanted_components = (
                 parts.get(
                     "projection_components_3d",
@@ -1805,20 +1876,16 @@ class Simulation:
                 else (parts["e_component"], parts["h_component"])
             )
             for comp in wanted_components:
-                key = (main_monitor.name, comp)
-                if key not in dft_cache:
-                    _, dft_cache[key] = self._sample_monitor_component_dft(
-                        main_monitor, comp, frequencies=freqs
-                    )
+                _get_dft_component(monitor, comp)
 
             a_plus = np.zeros(freqs.size, dtype=np.complex128)
             a_minus = np.zeros(freqs.size, dtype=np.complex128)
-            cond_main = np.zeros(freqs.size, dtype=float)
-            neff_main = np.full(freqs.size, np.nan, dtype=float)
+            cond = np.zeros(freqs.size, dtype=float)
+            neff = np.full(freqs.size, np.nan, dtype=float)
             last_valid_proj = None
             for idx, f in enumerate(freqs):
                 proj = self._build_port_projection(
-                    spec, main_monitor, float(f), projection_cache
+                    spec, monitor, float(f), projection_cache
                 )
                 proj_neff = float(proj.get("mode_neff", np.nan))
                 if (not np.isfinite(proj_neff)) or (proj_neff <= 1e-6):
@@ -1832,92 +1899,68 @@ class Simulation:
                 if self.is_3d:
                     field_components = {
                         comp: np.asarray(
-                            dft_cache[(main_monitor.name, comp)][idx],
+                            _get_dft_component(monitor, comp)[idx],
                             dtype=np.complex128,
                         )
                         for comp in proj_components
                     }
                     coeff = self._project_modal_coefficients_3d(field_components, proj)
-                    a_plus[idx], a_minus[idx] = coeff[0], coeff[1]
                 else:
                     field_vec = np.concatenate(
                         [
-                            dft_cache[(main_monitor.name, comp)][idx]
+                            np.asarray(
+                                _get_dft_component(monitor, comp)[idx],
+                                dtype=np.complex128,
+                            )
                             for comp in proj_components
                         ]
                     )
                     coeff = proj["pinv"] @ field_vec
-                    a_plus[idx], a_minus[idx] = coeff[0], coeff[1]
-                cond_main[idx] = float(proj.get("condition_number", np.nan))
-                neff_main[idx] = float(proj.get("mode_neff", np.nan))
+                a_plus[idx], a_minus[idx] = coeff[0], coeff[1]
+                cond[idx] = float(proj.get("condition_number", np.nan))
+                neff[idx] = float(proj.get("mode_neff", np.nan))
 
-            port_waves = {
+            result = {
                 "a_plus": a_plus,
                 "a_minus": a_minus,
-                "condition_number": cond_main,
-                "mode_neff": neff_main,
+                "condition_number": cond,
+                "mode_neff": neff,
+            }
+            monitor_wave_cache[key] = result
+            return result
+
+        waves = {}
+        for spec in port_map.values():
+            main_monitor = monitor_by_name[spec.monitor_name]
+            main_waves = _project_monitor_waves(spec, main_monitor)
+            port_waves = {
+                "a_plus": np.asarray(main_waves["a_plus"], dtype=np.complex128),
+                "a_minus": np.asarray(main_waves["a_minus"], dtype=np.complex128),
+                "condition_number": np.asarray(
+                    main_waves["condition_number"], dtype=float
+                ),
+                "mode_neff": np.asarray(main_waves["mode_neff"], dtype=float),
             }
             if return_power:
-                port_waves["P_plus"] = np.abs(a_plus) ** 2
-                port_waves["P_minus"] = np.abs(a_minus) ** 2
+                port_waves["P_plus"] = np.abs(port_waves["a_plus"]) ** 2
+                port_waves["P_minus"] = np.abs(port_waves["a_minus"]) ** 2
 
             if spec.reference_monitor:
                 ref_monitor = monitor_by_name[spec.reference_monitor]
-                for comp in wanted_components:
-                    key = (ref_monitor.name, comp)
-                    if key not in dft_cache:
-                        _, dft_cache[key] = self._sample_monitor_component_dft(
-                            ref_monitor, comp, frequencies=freqs
-                        )
-                a_incident = np.zeros(freqs.size, dtype=np.complex128)
-                cond_ref = np.zeros(freqs.size, dtype=float)
-                neff_ref = np.full(freqs.size, np.nan, dtype=float)
-                last_valid_ref_proj = None
-                for idx, f in enumerate(freqs):
-                    proj = self._build_port_projection(
-                        spec, ref_monitor, float(f), projection_cache
-                    )
-                    proj_neff = float(proj.get("mode_neff", np.nan))
-                    if (not np.isfinite(proj_neff)) or (proj_neff <= 1e-6):
-                        if last_valid_ref_proj is not None:
-                            proj = last_valid_ref_proj
-                    else:
-                        last_valid_ref_proj = proj
-                    proj_components = tuple(
-                        proj.get(
-                            "components", (proj["e_component"], proj["h_component"])
-                        )
-                    )
-                    if self.is_3d:
-                        field_components = {
-                            comp: np.asarray(
-                                dft_cache[(ref_monitor.name, comp)][idx],
-                                dtype=np.complex128,
-                            )
-                            for comp in proj_components
-                        }
-                        coeff = self._project_modal_coefficients_3d(
-                            field_components, proj
-                        )
-                        a_incident[idx] = coeff[0]
-                    else:
-                        field_vec = np.concatenate(
-                            [
-                                dft_cache[(ref_monitor.name, comp)][idx]
-                                for comp in proj_components
-                            ]
-                        )
-                        coeff = proj["pinv"] @ field_vec
-                        a_incident[idx] = coeff[0]
-                    cond_ref[idx] = float(proj.get("condition_number", np.nan))
-                    neff_ref[idx] = float(proj.get("mode_neff", np.nan))
+                ref_waves = _project_monitor_waves(spec, ref_monitor)
+                a_incident = np.asarray(ref_waves["a_plus"], dtype=np.complex128)
                 port_waves["a_incident"] = a_incident
-                port_waves["reference_condition_number"] = cond_ref
-                port_waves["reference_mode_neff"] = neff_ref
+                port_waves["reference_condition_number"] = np.asarray(
+                    ref_waves["condition_number"], dtype=float
+                )
+                port_waves["reference_mode_neff"] = np.asarray(
+                    ref_waves["mode_neff"], dtype=float
+                )
                 if return_power:
                     port_waves["P_incident"] = np.abs(a_incident) ** 2
 
             waves[spec.name] = port_waves
+        waves_cache[request_key] = waves
         return waves
 
     def get_S_matrix_modal_dft(
@@ -2306,12 +2349,9 @@ class Simulation:
                 - 'monitors': list of Monitor objects with recorded data
                 - 'animation': JupyterAnimator object if running in Jupyter with animate_live
         """
-        # Default non-visual path uses the compiled engine in v0.3.
-        wants_live_viz = any(
-            kwargs.get(k) is not None
-            for k in ("animate_live", "save_video", "jupyter_live")
-        )
-        if not wants_live_viz:
+        self._invalidate_modal_cache()
+        run_mode = self._resolve_run_mode(kwargs)
+        if run_mode == "perf":
             save_fields = kwargs.get("save_fields")
             field_subsample = int(kwargs.get("field_subsample", 1))
             progress = bool(kwargs.get("progress", False))

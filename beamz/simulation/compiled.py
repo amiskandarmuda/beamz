@@ -108,6 +108,9 @@ class MonitorState(NamedTuple):
     freq_flux_im: jnp.ndarray
     freq_phase_re: jnp.ndarray
     freq_phase_im: jnp.ndarray
+    dft_phase_re: jnp.ndarray
+    dft_phase_im: jnp.ndarray
+    dft_phase_ready: jnp.ndarray
     dft_vec_re: jnp.ndarray
     dft_vec_im: jnp.ndarray
     dft_weight_sum: jnp.ndarray
@@ -437,6 +440,9 @@ class CompiledSimulation:
         freq_flux_im = monitor_state.freq_flux_im
         freq_phase_re = monitor_state.freq_phase_re
         freq_phase_im = monitor_state.freq_phase_im
+        dft_phase_re = monitor_state.dft_phase_re
+        dft_phase_im = monitor_state.dft_phase_im
+        dft_phase_ready = monitor_state.dft_phase_ready
         dft_vec_re = monitor_state.dft_vec_re
         dft_vec_im = monitor_state.dft_vec_im
         dft_weight_sum = monitor_state.dft_weight_sum
@@ -453,10 +459,28 @@ class CompiledSimulation:
             hz_flat = hz.ravel()
 
             def _mon_body(i, carry):
-                pwr, ts, cnt, f_re, f_im, ph_re, ph_im, d_re, d_im, d_w = carry
+                (
+                    pwr,
+                    ts,
+                    cnt,
+                    f_re,
+                    f_im,
+                    ph_re,
+                    ph_im,
+                    d_ph_re,
+                    d_ph_im,
+                    d_ready,
+                    d_re,
+                    d_im,
+                    d_w,
+                ) = carry
                 mi = bm.monitor_indices[i]
 
-                should_record = (abs_step % bm.record_intervals[i]) == 0
+                should_record = (
+                    ((abs_step % bm.record_intervals[i]) == 0)
+                    & (t_phys >= bm.record_t_start[i])
+                    & (t_phys <= bm.record_t_end[i])
+                )
                 can_record = cnt[mi] < max_records
                 do_record = should_record & can_record & bm.accumulate_flags[i]
 
@@ -487,8 +511,11 @@ class CompiledSimulation:
                 )
                 ts = ts.at[mi, slot].set(jnp.where(do_record, t_phys, ts[mi, slot]))
                 cnt = cnt.at[mi].set(cnt[mi] + jnp.where(do_record, 1, 0))
-                do_freq = bm.freq_enabled[i] & (
-                    (abs_step % bm.freq_record_intervals[i]) == 0
+                do_freq = (
+                    bm.freq_enabled[i]
+                    & ((abs_step % bm.freq_record_intervals[i]) == 0)
+                    & (t_phys >= bm.freq_t_start[i])
+                    & (t_phys <= bm.freq_t_end[i])
                 )
                 mask_f = bm.freq_mask[i]
                 row_f_re = f_re[mi]
@@ -528,19 +555,46 @@ class CompiledSimulation:
 
                 f_hz = bm.freq_hz[i]
                 mask_f = bm.freq_mask[i]
+                row_dph_re = d_ph_re[mi]
+                row_dph_im = d_ph_im[mi]
+                row_dready = d_ready[mi]
                 phi = -two_pi * f_hz * t_phys
-                ph_vec_re = jnp.cos(phi) * mask_f
-                ph_vec_im = jnp.sin(phi) * mask_f
+                init_ph_re = jnp.cos(phi) * mask_f
+                init_ph_im = jnp.sin(phi) * mask_f
+                cur_ph_re = jnp.where(row_dready, row_dph_re, init_ph_re)
+                cur_ph_im = jnp.where(row_dready, row_dph_im, init_ph_im)
 
                 vecs = jnp.stack((exs, eys, ezs, hxs, hys, hzs), axis=0)
                 comp_mask = bm.dft_component_mask[i][:, None, None]
-                delta_re_3d = w * comp_mask * jnp.einsum("f,cp->cfp", ph_vec_re, vecs)
-                delta_im_3d = w * comp_mask * jnp.einsum("f,cp->cfp", ph_vec_im, vecs)
+                delta_re_3d = w * comp_mask * jnp.einsum("f,cp->cfp", cur_ph_re, vecs)
+                delta_im_3d = w * comp_mask * jnp.einsum("f,cp->cfp", cur_ph_im, vecs)
                 d_re = d_re.at[mi].add(delta_re_3d)
                 d_im = d_im.at[mi].add(delta_im_3d)
                 d_w = d_w.at[mi].add(w * mask_f)
+                next_dph_re = cur_ph_re * bm.dft_rot_re[i] - cur_ph_im * bm.dft_rot_im[i]
+                next_dph_im = cur_ph_re * bm.dft_rot_im[i] + cur_ph_im * bm.dft_rot_re[i]
+                row_dph_re = jnp.where(do_dft, next_dph_re, row_dph_re)
+                row_dph_im = jnp.where(do_dft, next_dph_im, row_dph_im)
+                row_dready = row_dready | (do_dft & (mask_f > 0.0))
+                d_ph_re = d_ph_re.at[mi].set(row_dph_re)
+                d_ph_im = d_ph_im.at[mi].set(row_dph_im)
+                d_ready = d_ready.at[mi].set(row_dready)
 
-                return pwr, ts, cnt, f_re, f_im, ph_re, ph_im, d_re, d_im, d_w
+                return (
+                    pwr,
+                    ts,
+                    cnt,
+                    f_re,
+                    f_im,
+                    ph_re,
+                    ph_im,
+                    d_ph_re,
+                    d_ph_im,
+                    d_ready,
+                    d_re,
+                    d_im,
+                    d_w,
+                )
 
             (
                 powers,
@@ -550,6 +604,9 @@ class CompiledSimulation:
                 freq_flux_im,
                 freq_phase_re,
                 freq_phase_im,
+                dft_phase_re,
+                dft_phase_im,
+                dft_phase_ready,
                 dft_vec_re,
                 dft_vec_im,
                 dft_weight_sum,
@@ -565,6 +622,9 @@ class CompiledSimulation:
                     freq_flux_im,
                     freq_phase_re,
                     freq_phase_im,
+                    dft_phase_re,
+                    dft_phase_im,
+                    dft_phase_ready,
                     dft_vec_re,
                     dft_vec_im,
                     dft_weight_sum,
@@ -573,11 +633,17 @@ class CompiledSimulation:
 
         # Remaining static monitor specs (2D or 3D).
         for mon in monitors_2d:
-            should_record = (abs_step % mon.record_interval) == 0
+            should_record = (
+                ((abs_step % mon.record_interval) == 0)
+                & (t_phys >= mon.record_t_start)
+                & (t_phys <= mon.record_t_end)
+            )
             can_record = counts[mon.monitor_index] < max_records
             do_record = should_record & can_record & mon.accumulate_power
             do_freq = (
-                (abs_step % mon.freq_record_interval) == 0
+                ((abs_step % mon.freq_record_interval) == 0)
+                & (t_phys >= mon.freq_t_start)
+                & (t_phys <= mon.freq_t_end)
                 if mon.accumulate_frequency and mon.freq_count > 0
                 else jnp.array(False)
             )
@@ -661,13 +727,18 @@ class CompiledSimulation:
                 vecs = jnp.stack(
                     (ex_vals, ey_vals, ez_vals, hx_vals, hy_vals, hz_vals), axis=0
                 )
+                mi = mon.monitor_index
+                row_dph_re = dft_phase_re[mi, : mon.freq_count]
+                row_dph_im = dft_phase_im[mi, : mon.freq_count]
+                row_dready = dft_phase_ready[mi, : mon.freq_count]
                 phase = -two_pi * mon.freq_hz * t_phys
-                ph_re = jnp.cos(phase)
-                ph_im = jnp.sin(phase)
+                init_ph_re = jnp.cos(phase)
+                init_ph_im = jnp.sin(phase)
+                ph_re = jnp.where(row_dready, row_dph_re, init_ph_re)
+                ph_im = jnp.where(row_dready, row_dph_im, init_ph_im)
                 comp_mask = mon.dft_component_mask[:, None, None]
                 delta_re = w * comp_mask * jnp.einsum("f,cp->cfp", ph_re, vecs)
                 delta_im = w * comp_mask * jnp.einsum("f,cp->cfp", ph_im, vecs)
-                mi = mon.monitor_index
                 dft_vec_re = dft_vec_re.at[
                     mi, :, : mon.freq_count, : mon.dft_point_count
                 ].add(delta_re[:, : mon.freq_count, : mon.dft_point_count])
@@ -675,6 +746,16 @@ class CompiledSimulation:
                     mi, :, : mon.freq_count, : mon.dft_point_count
                 ].add(delta_im[:, : mon.freq_count, : mon.dft_point_count])
                 dft_weight_sum = dft_weight_sum.at[mi, : mon.freq_count].add(w)
+                next_dph_re = ph_re * mon.dft_rot_re - ph_im * mon.dft_rot_im
+                next_dph_im = ph_re * mon.dft_rot_im + ph_im * mon.dft_rot_re
+                row_dph_re = jnp.where(do_dft, next_dph_re, row_dph_re)
+                row_dph_im = jnp.where(do_dft, next_dph_im, row_dph_im)
+                row_dready = row_dready | do_dft
+                dft_phase_re = dft_phase_re.at[mi, : mon.freq_count].set(row_dph_re)
+                dft_phase_im = dft_phase_im.at[mi, : mon.freq_count].set(row_dph_im)
+                dft_phase_ready = dft_phase_ready.at[
+                    mi, : mon.freq_count
+                ].set(row_dready)
 
         return MonitorState(
             powers=powers,
@@ -684,6 +765,9 @@ class CompiledSimulation:
             freq_flux_im=freq_flux_im,
             freq_phase_re=freq_phase_re,
             freq_phase_im=freq_phase_im,
+            dft_phase_re=dft_phase_re,
+            dft_phase_im=dft_phase_im,
+            dft_phase_ready=dft_phase_ready,
             dft_vec_re=dft_vec_re,
             dft_vec_im=dft_vec_im,
             dft_weight_sum=dft_weight_sum,
@@ -1120,6 +1204,15 @@ class CompiledSimulation:
                     freq_phase_im=jnp.zeros(
                         (len(self.monitor_specs), max_freq), dtype=jnp.float32
                     ),
+                    dft_phase_re=jnp.zeros(
+                        (len(self.monitor_specs), max_freq), dtype=jnp.float32
+                    ),
+                    dft_phase_im=jnp.zeros(
+                        (len(self.monitor_specs), max_freq), dtype=jnp.float32
+                    ),
+                    dft_phase_ready=jnp.zeros(
+                        (len(self.monitor_specs), max_freq), dtype=bool
+                    ),
                     dft_vec_re=jnp.zeros(
                         (len(self.monitor_specs), 6, max_freq, max_points),
                         dtype=jnp.float32,
@@ -1141,6 +1234,9 @@ class CompiledSimulation:
                     freq_flux_im=jnp.zeros((0, 0), dtype=jnp.float32),
                     freq_phase_re=jnp.zeros((0, 0), dtype=jnp.float32),
                     freq_phase_im=jnp.zeros((0, 0), dtype=jnp.float32),
+                    dft_phase_re=jnp.zeros((0, 0), dtype=jnp.float32),
+                    dft_phase_im=jnp.zeros((0, 0), dtype=jnp.float32),
+                    dft_phase_ready=jnp.zeros((0, 0), dtype=bool),
                     dft_vec_re=jnp.zeros((0, 0, 0, 0), dtype=jnp.float32),
                     dft_vec_im=jnp.zeros((0, 0, 0, 0), dtype=jnp.float32),
                     dft_weight_sum=jnp.zeros((0, 0), dtype=jnp.float32),
@@ -1193,7 +1289,7 @@ class CompiledSimulation:
                 )
                 weight_sum = np.asarray(
                     monitor_state.dft_weight_sum[spec.monitor_index, : spec.freq_count],
-                    dtype=np.float64,
+                    dtype=np.float32,
                 )
                 dev._dft_weight_sum = weight_sum
                 dev._dft_accum = {}
@@ -1207,7 +1303,7 @@ class CompiledSimulation:
                             : spec.freq_count,
                             : spec.dft_point_count,
                         ],
-                        dtype=np.float64,
+                        dtype=np.float32,
                     )
                     im = np.asarray(
                         monitor_state.dft_vec_im[
@@ -1216,11 +1312,11 @@ class CompiledSimulation:
                             : spec.freq_count,
                             : spec.dft_point_count,
                         ],
-                        dtype=np.float64,
+                        dtype=np.float32,
                     )
                     dev._dft_accum[comp_name] = re + 1j * im
             else:
-                dev._dft_weight_sum = np.zeros((0,), dtype=np.float64)
+                dev._dft_weight_sum = np.zeros((0,), dtype=np.float32)
                 dev._dft_accum = {}
 
 

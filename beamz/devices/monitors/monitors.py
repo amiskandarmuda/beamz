@@ -21,6 +21,8 @@ class Monitor:
         accumulate_power=True,
         live_update=False,
         record_interval=1,
+        record_t_start=0.0,
+        record_t_end=None,
         max_history_steps=None,
         dft_frequencies=None,
         dft_t_start=0.0,
@@ -28,20 +30,30 @@ class Monitor:
         dft_enabled=False,
         dft_components=None,
         dft_record_every_step=True,
+        dft_record_interval=None,
         dft_window="rect",
         objective_function: Optional[Callable[["Monitor"], float]] = None,
         name: Optional[str] = None,
         frequency_points=None,
         frequency_record_interval=1,
+        freq_t_start=0.0,
+        freq_t_end=None,
     ):
         self.design = design
         self.should_record_fields = record_fields
         self.accumulate_power = accumulate_power
         self.live_update = live_update
-        self.record_interval = record_interval
+        self.record_interval = max(1, int(record_interval))
+        self.record_t_start = (
+            float(record_t_start) if record_t_start is not None else 0.0
+        )
+        self.record_t_end = None if record_t_end is None else float(record_t_end)
         self.max_history_steps = max_history_steps
         self.dft_enabled = bool(dft_enabled)
         self.dft_record_every_step = bool(dft_record_every_step)
+        if dft_record_interval is None:
+            dft_record_interval = 1 if self.dft_record_every_step else self.record_interval
+        self.dft_record_interval = max(1, int(dft_record_interval))
         self.dft_t_start = float(dft_t_start) if dft_t_start is not None else 0.0
         self.dft_t_end = None if dft_t_end is None else float(dft_t_end)
         self.dft_window = str(dft_window).lower()
@@ -76,11 +88,14 @@ class Monitor:
                 )
         self.frequency_points = freq_arr
         self.frequency_record_interval = max(1, int(frequency_record_interval))
+        self.freq_t_start = float(freq_t_start) if freq_t_start is not None else 0.0
+        self.freq_t_end = None if freq_t_end is None else float(freq_t_end)
         self.accumulate_frequency = bool(freq_arr.size > 0)
         self.frequency_flux_spectrum = np.zeros(freq_arr.shape, dtype=np.complex64)
         self.objective_function = objective_function
         self.objective_value: Optional[float] = None
         self.name = name
+        self.area_shape: tuple[int, int] | None = None
 
         # Determine if this is a 3D monitor based on input parameters
         self.is_3d = self._determine_3d_mode(start, end, design)
@@ -127,7 +142,7 @@ class Monitor:
         )
         # DFT accumulators: component -> complex[nf, npoints], plus scalar weight sum.
         self._dft_accum = {}
-        self._dft_weight_sum = np.zeros(self.dft_frequencies.size, dtype=float)
+        self._dft_weight_sum = np.zeros(self.dft_frequencies.size, dtype=np.float32)
         self._dft_sample_count = 0
 
         if self.is_3d:
@@ -342,6 +357,9 @@ class Monitor:
 
     def get_grid_points_2d(self, dx, dy):
         """Get grid points for 2D line monitor."""
+        if getattr(self, "monitor_type", None) == "area":
+            return self._get_area_grid_points_2d(dx, dy)
+
         start_x_grid = int(round(self.start[0] / dx))
         start_y_grid = int(round(self.start[1] / dy))
         end_x_grid = int(round(self.end[0] / dx))
@@ -357,6 +375,20 @@ class Monitor:
             y_indices = np.linspace(start_y_grid, end_y_grid, num_points, dtype=int)
 
         return list(zip(x_indices, y_indices))
+
+    def _get_area_grid_points_2d(self, dx, dy):
+        """Get row-major grid points for a 2D rectangular area monitor."""
+        x0, x1 = sorted((float(self.start[0]), float(self.end[0])))
+        y0, y1 = sorted((float(self.start[1]), float(self.end[1])))
+        x_start = int(np.ceil(x0 / float(dx) - 1e-12))
+        x_stop = int(np.ceil(x1 / float(dx) - 1e-12))
+        y_start = int(np.ceil(y0 / float(dy) - 1e-12))
+        y_stop = int(np.ceil(y1 / float(dy) - 1e-12))
+
+        x_indices = np.arange(x_start, max(x_start, x_stop), dtype=np.int32)
+        y_indices = np.arange(y_start, max(y_start, y_stop), dtype=np.int32)
+        self.area_shape = (int(y_indices.size), int(x_indices.size))
+        return [(int(x), int(y)) for y in y_indices for x in x_indices]
 
     def get_grid_slice_3d(self, dx, dy, dz, field_shape):
         """Get grid slice for 3D plane monitor.
@@ -399,20 +431,34 @@ class Monitor:
             z_end = int(round((self.start[2] + self.size[1]) / dz))
             return slice(z_start, z_end), slice(y_start, y_end), x_idx
 
-    def should_record(self, step):
-        """Check if this step should be recorded based on interval."""
+    @staticmethod
+    def _time_in_window(t, t_start, t_end):
+        t_val = float(t)
+        if t_val < float(t_start):
+            return False
+        if t_end is not None and t_val > float(t_end):
+            return False
+        return True
+
+    def should_record(self, step, t=None):
+        """Check if this step should be recorded based on interval and time window."""
+        if t is not None and not self._time_in_window(t, self.record_t_start, self.record_t_end):
+            return False
         return (step - self.last_record_step) >= self.record_interval
+
+    def should_accumulate_frequency(self, step, t):
+        if not self.accumulate_frequency or self.frequency_points.size == 0:
+            return False
+        if not self._time_in_window(t, self.freq_t_start, self.freq_t_end):
+            return False
+        return int(step) % self.frequency_record_interval == 0
 
     def _dft_should_accumulate(self, step, t):
         if not self.dft_enabled or self.dft_frequencies.size == 0:
             return False
-        if self.dft_t_end is not None and float(t) > self.dft_t_end:
+        if not self._time_in_window(t, self.dft_t_start, self.dft_t_end):
             return False
-        if float(t) < self.dft_t_start:
-            return False
-        if self.dft_record_every_step:
-            return True
-        return self.should_record(step)
+        return int(step) % self.dft_record_interval == 0
 
     def _dft_weight(self, t):
         if (
@@ -429,7 +475,7 @@ class Monitor:
         arr = self._dft_accum.get(component)
         shape = (self.dft_frequencies.size, int(npoints))
         if arr is None or arr.shape != shape:
-            arr = np.zeros(shape, dtype=np.complex128)
+            arr = np.zeros(shape, dtype=np.complex64)
             self._dft_accum[component] = arr
         return arr
 
@@ -439,18 +485,20 @@ class Monitor:
         w = float(self._dft_weight(t))
         if w <= 0.0:
             return
-        phase = np.exp(-1j * 2.0 * np.pi * self.dft_frequencies * float(t))
+        phase = np.exp(
+            np.asarray(-1j * 2.0 * np.pi * self.dft_frequencies * float(t), dtype=np.complex64)
+        ).astype(np.complex64, copy=False)
         self._dft_weight_sum = self._dft_weight_sum + w
         self._dft_sample_count += 1
         for comp, vec in component_vectors.items():
-            arr = np.asarray(vec, dtype=np.complex128).reshape(-1)
+            arr = np.asarray(vec, dtype=np.complex64).reshape(-1)
             accum = self._init_or_get_dft_accum(comp, arr.size)
             accum += (w * phase)[:, None] * arr[None, :]
             self._dft_accum[comp] = accum
 
     def reset_dft(self):
         self._dft_accum = {}
-        self._dft_weight_sum = np.zeros(self.dft_frequencies.size, dtype=float)
+        self._dft_weight_sum = np.zeros(self.dft_frequencies.size, dtype=np.float32)
         self._dft_sample_count = 0
 
     def get_dft_frequencies(self):
@@ -460,7 +508,7 @@ class Monitor:
         comp = str(component)
         if comp not in self._dft_accum:
             raise ValueError(f"No DFT data recorded for component '{comp}'.")
-        accum = np.asarray(self._dft_accum[comp], dtype=np.complex128)
+        accum = np.asarray(self._dft_accum[comp], dtype=np.complex64)
         nfreq = int(self.dft_frequencies.size)
         if nfreq <= 0:
             raise ValueError(
@@ -487,15 +535,33 @@ class Monitor:
             accum = accum.reshape(nfreq, -1)
 
         scale = np.maximum(
-            np.asarray(self._dft_weight_sum, dtype=float), 1e-18
+            np.asarray(self._dft_weight_sum, dtype=np.float32), 1e-18
         ).reshape(nfreq, 1)
         return (2.0 / scale) * accum
+
+    def get_dft_component_grid(self, component: str):
+        """Return a 2D area monitor DFT component as ``(nfreq, ny, nx)``."""
+        if getattr(self, "monitor_type", None) != "area":
+            raise ValueError(
+                "get_dft_component_grid is only defined for 2D area monitors."
+            )
+        if self.area_shape is None:
+            raise ValueError("2D area monitor has not been sampled yet.")
+        dft = self.get_dft_component(component)
+        ny, nx = self.area_shape
+        expected = int(ny) * int(nx)
+        if dft.shape[1] != expected:
+            raise ValueError(
+                f"DFT component has {dft.shape[1]} points, but area_shape={self.area_shape} "
+                f"requires {expected} points."
+            )
+        return dft.reshape(dft.shape[0], int(ny), int(nx))
 
     def record_fields_2d(
         self, Ez, Hx, Hy, t, dx, dy, step=0, Ex=None, Ey=None, Hz=None
     ):
         """Record 2D field data."""
-        do_record = self.should_record(step)
+        do_record = self.should_record(step, t)
         do_dft = self._dft_should_accumulate(step, t)
         if not do_record and not do_dft:
             return
@@ -582,7 +648,7 @@ class Monitor:
 
     def record_fields_3d(self, Ex, Ey, Ez, Hx, Hy, Hz, t, dx, dy, dz, step=0):
         """Record 3D field data from plane slice."""
-        do_record = self.should_record(step)
+        do_record = self.should_record(step, t)
         do_dft = self._dft_should_accumulate(step, t)
         if not do_record and not do_dft:
             return
@@ -1139,6 +1205,8 @@ class Monitor:
                     accumulate_power=self.accumulate_power,
                     live_update=self.live_update,
                     record_interval=self.record_interval,
+                    record_t_start=self.record_t_start,
+                    record_t_end=self.record_t_end,
                     max_history_steps=self.max_history_steps,
                     dft_frequencies=self.dft_frequencies.copy(),
                     dft_t_start=self.dft_t_start,
@@ -1146,7 +1214,12 @@ class Monitor:
                     dft_enabled=self.dft_enabled,
                     dft_components=self.dft_components,
                     dft_record_every_step=self.dft_record_every_step,
+                    dft_record_interval=self.dft_record_interval,
                     dft_window=self.dft_window,
+                    frequency_points=self.frequency_points.copy(),
+                    frequency_record_interval=self.frequency_record_interval,
+                    freq_t_start=self.freq_t_start,
+                    freq_t_end=self.freq_t_end,
                 )
             else:
                 # Defined by plane normal and position
@@ -1160,6 +1233,8 @@ class Monitor:
                     accumulate_power=self.accumulate_power,
                     live_update=self.live_update,
                     record_interval=self.record_interval,
+                    record_t_start=self.record_t_start,
+                    record_t_end=self.record_t_end,
                     max_history_steps=self.max_history_steps,
                     dft_frequencies=self.dft_frequencies.copy(),
                     dft_t_start=self.dft_t_start,
@@ -1167,7 +1242,12 @@ class Monitor:
                     dft_enabled=self.dft_enabled,
                     dft_components=self.dft_components,
                     dft_record_every_step=self.dft_record_every_step,
+                    dft_record_interval=self.dft_record_interval,
                     dft_window=self.dft_window,
+                    frequency_points=self.frequency_points.copy(),
+                    frequency_record_interval=self.frequency_record_interval,
+                    freq_t_start=self.freq_t_start,
+                    freq_t_end=self.freq_t_end,
                 )
         else:
             # 2D monitor
@@ -1179,6 +1259,8 @@ class Monitor:
                 accumulate_power=self.accumulate_power,
                 live_update=self.live_update,
                 record_interval=self.record_interval,
+                record_t_start=self.record_t_start,
+                record_t_end=self.record_t_end,
                 max_history_steps=self.max_history_steps,
                 dft_frequencies=self.dft_frequencies.copy(),
                 dft_t_start=self.dft_t_start,
@@ -1186,5 +1268,76 @@ class Monitor:
                 dft_enabled=self.dft_enabled,
                 dft_components=self.dft_components,
                 dft_record_every_step=self.dft_record_every_step,
+                dft_record_interval=self.dft_record_interval,
                 dft_window=self.dft_window,
+                frequency_points=self.frequency_points.copy(),
+                frequency_record_interval=self.frequency_record_interval,
+                freq_t_start=self.freq_t_start,
+                freq_t_end=self.freq_t_end,
             )
+
+
+class FieldMonitor(Monitor):
+    """Frequency-domain field monitor.
+
+    In 2D simulations, finite ``center=(x, y)`` and ``size=(sx, sy)`` values
+    create one rectangular area monitor. DFT components remain available as the
+    canonical ``(nfreq, npoints)`` matrix via :meth:`get_dft_component`, and can
+    be reshaped to ``(nfreq, ny, nx)`` via :meth:`get_dft_component_grid`.
+    """
+
+    def __init__(
+        self,
+        *,
+        center,
+        size,
+        freqs,
+        name=None,
+        components=("Ex", "Ey", "Ez", "Hx", "Hy", "Hz"),
+        **kwargs,
+    ):
+        center_arr = np.asarray(center, dtype=float)
+        size_arr = np.asarray(size, dtype=float)
+        if center_arr.shape != size_arr.shape:
+            raise ValueError(
+                "FieldMonitor center and size must have the same dimensionality."
+            )
+        if center_arr.ndim != 1 or center_arr.size not in {2, 3}:
+            raise ValueError(
+                "FieldMonitor center and size must be 2D or 3D coordinate tuples."
+            )
+
+        start = tuple((center_arr - 0.5 * size_arr).tolist())
+        end = tuple((center_arr + 0.5 * size_arr).tolist())
+        super().__init__(
+            start=start,
+            end=end,
+            record_fields=False,
+            accumulate_power=False,
+            dft_enabled=True,
+            dft_frequencies=np.asarray(freqs, dtype=float),
+            dft_components=tuple(components),
+            name=name,
+            **kwargs,
+        )
+        self.center = tuple(float(value) for value in center_arr)
+        self.size_spec = tuple(float(value) for value in size_arr)
+        if center_arr.size == 2:
+            self.monitor_type = "area"
+            self.position = self.center
+            self.area_shape = None
+
+    def copy(self):
+        return FieldMonitor(
+            design=self.design,
+            center=self.center,
+            size=self.size_spec,
+            freqs=self.dft_frequencies.copy(),
+            name=self.name,
+            components=self.dft_components,
+            dft_t_start=self.dft_t_start,
+            dft_t_end=self.dft_t_end,
+            dft_record_every_step=self.dft_record_every_step,
+            dft_record_interval=self.dft_record_interval,
+            dft_window=self.dft_window,
+        )

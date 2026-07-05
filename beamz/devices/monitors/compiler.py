@@ -22,9 +22,13 @@ class CompiledMonitorSpec:
     record_interval: int
     accumulate_power: bool
     power_scale: float
+    record_t_start: float = 0.0
+    record_t_end: float = np.inf
     normal_axis: int = -1
     accumulate_frequency: bool = False
     freq_record_interval: int = 1
+    freq_t_start: float = 0.0
+    freq_t_end: float = np.inf
     freq_count: int = 0
     freq_hz: jnp.ndarray | None = None
     freq_rot_re: jnp.ndarray | None = None
@@ -33,6 +37,8 @@ class CompiledMonitorSpec:
     dft_record_interval: int = 1
     dft_t_start: float = 0.0
     dft_t_end: float = np.inf
+    dft_rot_re: jnp.ndarray | None = None
+    dft_rot_im: jnp.ndarray | None = None
     dft_window_code: int = 0  # 0=rect, 1=hann
     dft_point_count: int = 0
     dft_component_mask: jnp.ndarray | None = None
@@ -79,6 +85,8 @@ class BatchedMonitorData:
     n_monitors: int
     monitor_indices: jnp.ndarray  # (n,) int32 — maps batch idx → monitor_state row
     record_intervals: jnp.ndarray  # (n,) int32
+    record_t_start: jnp.ndarray  # (n,) float32
+    record_t_end: jnp.ndarray  # (n,) float32
     accumulate_flags: jnp.ndarray  # (n,) bool
     power_scales: jnp.ndarray  # (n,) float32
     # Raveled indices per component: (n, max_points) int32
@@ -93,6 +101,8 @@ class BatchedMonitorData:
     # Frequency-domain in-loop accumulation metadata
     freq_enabled: jnp.ndarray  # (n,) bool
     freq_record_intervals: jnp.ndarray  # (n,) int32
+    freq_t_start: jnp.ndarray  # (n,) float32
+    freq_t_end: jnp.ndarray  # (n,) float32
     freq_hz: jnp.ndarray  # (n, max_freq) float32
     freq_rot_re: jnp.ndarray  # (n, max_freq) float32
     freq_rot_im: jnp.ndarray  # (n, max_freq) float32
@@ -101,6 +111,8 @@ class BatchedMonitorData:
     dft_record_intervals: jnp.ndarray  # (n,) int32
     dft_t_start: jnp.ndarray  # (n,) float32
     dft_t_end: jnp.ndarray  # (n,) float32
+    dft_rot_re: jnp.ndarray  # (n, max_freq) float32
+    dft_rot_im: jnp.ndarray  # (n, max_freq) float32
     dft_window_code: jnp.ndarray  # (n,) int32
     dft_component_mask: jnp.ndarray  # (n, 6) float32
 
@@ -159,13 +171,23 @@ def compile_batched_monitor_data(
     freq_hz = np.zeros((n, max_freq), dtype=np.float32)
     freq_rot_re = np.ones((n, max_freq), dtype=np.float32)
     freq_rot_im = np.zeros((n, max_freq), dtype=np.float32)
+    record_t_start = np.zeros((n,), dtype=np.float32)
+    record_t_end = np.full((n,), np.inf, dtype=np.float32)
+    freq_t_start = np.zeros((n,), dtype=np.float32)
+    freq_t_end = np.full((n,), np.inf, dtype=np.float32)
     dft_enabled = np.zeros((n,), dtype=bool)
     dft_record_intervals = np.ones((n,), dtype=np.int32)
     dft_t_start = np.zeros((n,), dtype=np.float32)
     dft_t_end = np.full((n,), np.inf, dtype=np.float32)
+    dft_rot_re = np.ones((n, max_freq), dtype=np.float32)
+    dft_rot_im = np.zeros((n, max_freq), dtype=np.float32)
     dft_window_code = np.zeros((n,), dtype=np.int32)
     dft_component_mask = np.zeros((n, 6), dtype=np.float32)
     for i, spec in enumerate(specs_3d):
+        record_t_start[i] = float(spec.record_t_start)
+        record_t_end[i] = float(spec.record_t_end)
+        freq_t_start[i] = float(spec.freq_t_start)
+        freq_t_end[i] = float(spec.freq_t_end)
         if (
             spec.freq_count > 0
             and spec.freq_hz is not None
@@ -181,6 +203,19 @@ def compile_batched_monitor_data(
         dft_record_intervals[i] = int(max(1, spec.dft_record_interval))
         dft_t_start[i] = float(spec.dft_t_start)
         dft_t_end[i] = float(spec.dft_t_end)
+        dft_cnt = int(spec.freq_count)
+        if (
+            bool(spec.dft_enabled)
+            and dft_cnt > 0
+            and spec.dft_rot_re is not None
+            and spec.dft_rot_im is not None
+        ):
+            dft_rot_re[i, :dft_cnt] = np.asarray(spec.dft_rot_re, dtype=np.float32)[
+                :dft_cnt
+            ]
+            dft_rot_im[i, :dft_cnt] = np.asarray(spec.dft_rot_im, dtype=np.float32)[
+                :dft_cnt
+            ]
         dft_window_code[i] = int(spec.dft_window_code)
         if spec.dft_component_mask is not None:
             dft_component_mask[i, :] = np.asarray(
@@ -193,6 +228,8 @@ def compile_batched_monitor_data(
         record_intervals=jnp.array(
             [s.record_interval for s in specs_3d], dtype=jnp.int32
         ),
+        record_t_start=jnp.array(record_t_start, dtype=jnp.float32),
+        record_t_end=jnp.array(record_t_end, dtype=jnp.float32),
         accumulate_flags=jnp.array([s.accumulate_power for s in specs_3d]),
         power_scales=jnp.array([s.power_scale for s in specs_3d], dtype=jnp.float32),
         ex_flat_idx=_pad_stack(all_flat["Ex"]),
@@ -207,6 +244,8 @@ def compile_batched_monitor_data(
         freq_record_intervals=jnp.array(
             [max(1, int(s.freq_record_interval)) for s in specs_3d], dtype=jnp.int32
         ),
+        freq_t_start=jnp.array(freq_t_start, dtype=jnp.float32),
+        freq_t_end=jnp.array(freq_t_end, dtype=jnp.float32),
         freq_hz=jnp.array(freq_hz, dtype=jnp.float32),
         freq_rot_re=jnp.array(freq_rot_re, dtype=jnp.float32),
         freq_rot_im=jnp.array(freq_rot_im, dtype=jnp.float32),
@@ -215,6 +254,8 @@ def compile_batched_monitor_data(
         dft_record_intervals=jnp.array(dft_record_intervals, dtype=jnp.int32),
         dft_t_start=jnp.array(dft_t_start, dtype=jnp.float32),
         dft_t_end=jnp.array(dft_t_end, dtype=jnp.float32),
+        dft_rot_re=jnp.array(dft_rot_re, dtype=jnp.float32),
+        dft_rot_im=jnp.array(dft_rot_im, dtype=jnp.float32),
         dft_window_code=jnp.array(dft_window_code, dtype=jnp.int32),
         dft_component_mask=jnp.array(dft_component_mask, dtype=jnp.float32),
     )
@@ -296,6 +337,12 @@ def compile_monitor_specs(
         interval = max(1, int(monitor.record_interval))
         records = int(math.ceil(num_steps / interval))
         max_records = max(max_records, records)
+        record_t_start = float(getattr(monitor, "record_t_start", 0.0) or 0.0)
+        record_t_end = float(
+            np.inf
+            if getattr(monitor, "record_t_end", None) is None
+            else getattr(monitor, "record_t_end")
+        )
 
         dft_enabled = bool(getattr(monitor, "dft_enabled", False))
         dft_freqs = np.asarray(
@@ -309,21 +356,23 @@ def compile_monitor_specs(
         flux_freqs = np.asarray(
             getattr(monitor, "frequency_points", np.zeros((0,))), dtype=np.float64
         ).ravel()
+        dft_interval = max(1, int(getattr(monitor, "dft_record_interval", interval)))
+        freq_interval = max(1, int(getattr(monitor, "frequency_record_interval", 1)))
         if flux_freqs.size > 0 and not np.all(np.isfinite(flux_freqs)):
             raise ValueError("Monitor frequency_points must be finite values in Hz")
-        if dft_enabled and dft_freqs.size > 0:
-            freq_points = dft_freqs
-            freq_interval = (
-                1 if bool(getattr(monitor, "dft_record_every_step", True)) else interval
-            )
-        else:
-            freq_points = flux_freqs
-            freq_interval = max(
-                1, int(getattr(monitor, "frequency_record_interval", 1))
-            )
+        freq_points = dft_freqs if dft_enabled and dft_freqs.size > 0 else flux_freqs
         theta = -2.0 * np.pi * freq_points * float(dt) * float(freq_interval)
         freq_rot_re = np.cos(theta).astype(np.float32, copy=False)
         freq_rot_im = np.sin(theta).astype(np.float32, copy=False)
+        dft_theta = -2.0 * np.pi * dft_freqs * float(dt) * float(dft_interval)
+        dft_rot_re = np.cos(dft_theta).astype(np.float32, copy=False)
+        dft_rot_im = np.sin(dft_theta).astype(np.float32, copy=False)
+        freq_t_start = float(getattr(monitor, "freq_t_start", 0.0) or 0.0)
+        freq_t_end = float(
+            np.inf
+            if getattr(monitor, "freq_t_end", None) is None
+            else getattr(monitor, "freq_t_end")
+        )
         dft_window = str(getattr(monitor, "dft_window", "rect")).lower()
         if dft_window in {"none", "rectangular"}:
             dft_window = "rect"
@@ -369,21 +418,23 @@ def compile_monitor_specs(
                     record_interval=interval,
                     accumulate_power=bool(monitor.accumulate_power),
                     power_scale=float(resolution * resolution),
+                    record_t_start=record_t_start,
+                    record_t_end=record_t_end,
                     normal_axis=-1,
                     accumulate_frequency=bool(freq_points.size > 0),
                     freq_record_interval=freq_interval,
+                    freq_t_start=freq_t_start,
+                    freq_t_end=freq_t_end,
                     freq_count=int(freq_points.size),
                     freq_hz=jnp.asarray(freq_points.astype(np.float32, copy=False)),
                     freq_rot_re=jnp.asarray(freq_rot_re),
                     freq_rot_im=jnp.asarray(freq_rot_im),
                     dft_enabled=bool(dft_enabled and dft_freqs.size > 0),
-                    dft_record_interval=(
-                        1
-                        if bool(getattr(monitor, "dft_record_every_step", True))
-                        else interval
-                    ),
+                    dft_record_interval=dft_interval,
                     dft_t_start=float(getattr(monitor, "dft_t_start", 0.0)),
                     dft_t_end=float(dft_t_end_val),
+                    dft_rot_re=jnp.asarray(dft_rot_re),
+                    dft_rot_im=jnp.asarray(dft_rot_im),
                     dft_window_code=dft_window_code,
                     dft_point_count=int(x_ez.size),
                     dft_component_mask=jnp.asarray(dft_component_mask),
@@ -430,23 +481,25 @@ def compile_monitor_specs(
                     record_interval=interval,
                     accumulate_power=bool(monitor.accumulate_power),
                     power_scale=float(resolution * resolution),
+                    record_t_start=record_t_start,
+                    record_t_end=record_t_end,
                     normal_axis={"x": 0, "y": 1, "z": 2}.get(
                         str(getattr(monitor, "plane_normal", "z")).lower(), -1
                     ),
                     accumulate_frequency=bool(freq_points.size > 0),
                     freq_record_interval=freq_interval,
+                    freq_t_start=freq_t_start,
+                    freq_t_end=freq_t_end,
                     freq_count=int(freq_points.size),
                     freq_hz=jnp.asarray(freq_points.astype(np.float32, copy=False)),
                     freq_rot_re=jnp.asarray(freq_rot_re),
                     freq_rot_im=jnp.asarray(freq_rot_im),
                     dft_enabled=bool(dft_enabled and dft_freqs.size > 0),
-                    dft_record_interval=(
-                        1
-                        if bool(getattr(monitor, "dft_record_every_step", True))
-                        else interval
-                    ),
+                    dft_record_interval=dft_interval,
                     dft_t_start=float(getattr(monitor, "dft_t_start", 0.0)),
                     dft_t_end=float(dft_t_end_val),
+                    dft_rot_re=jnp.asarray(dft_rot_re),
+                    dft_rot_im=jnp.asarray(dft_rot_im),
                     dft_window_code=dft_window_code,
                     dft_point_count=int(min_dim0 * min_dim1),
                     dft_component_mask=jnp.asarray(dft_component_mask),

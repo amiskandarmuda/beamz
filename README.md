@@ -33,6 +33,13 @@ pip install beamz
 ## Example Library
 Read and try out our **[example notebooks](https://quentinwach.com/beamz-notebooks/)** or download and run [`examples/` from this repository](https://github.com/QuentinWach/beamz/tree/main/examples).
 
+## DFT Monitor Notes
+
+For the in-progress frequency-domain monitor design, see:
+
+- [`docs/dft-monitor-math.md`](docs/dft-monitor-math.md)
+- [`docs/superpowers/specs/2026-04-01-dft-monitor-design.md`](docs/superpowers/specs/2026-04-01-dft-monitor-design.md)
+
 
 ---
 
@@ -55,5 +62,9 @@ This project is part of my long-term ambition to push towards something like COM
 If any of this excites you or if have any questions, please open an issue on GitHub!
 
 Feel free to fork this project, to suggest or contribute new features. The WIP section contains a list of features that are planned to be implemented. Help is very much appreciated! That said, the easiest way to support the project is to **give this repo a ⭐!**
+
+Contributor setup:
+- [CONTRIBUTING.md](CONTRIBUTING.md) for the fork, branch, test, and PR workflow
+- [DEVELOPMENT.md](DEVELOPMENT.md) for the local development environment and tooling
 
 Thank you!

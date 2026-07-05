@@ -1,45 +1,30 @@
-A Monitor is a functional mapping
+# Monitors
 
-𝑀
-:
-(
-𝐸
-,
-𝐻
-,
-𝑡
-)
-→
-observable
-(
-𝑡
-)
-M:(E,H,t)→observable(t)
+BeamZ currently uses a single geometric `Monitor` type with optional recording and accumulation behavior.
 
-Implementation:
+The intended conceptual model is:
 
-class Monitor:
-    def __init__(self, region, op, temporal_reduction=None, spatial_reduction=None):
-        self.region = region          # bounding box or surface
-        self.op = op                  # function on E,H per cell
-        self.temporal_reduction = temporal_reduction  # "instant", "DFT", "accumulate"
-        self.spatial_reduction = spatial_reduction    # "none", "integrate", "average"
+\[
+M : (E, H, t) \rightarrow \text{observable}
+\]
 
+with three independent choices:
 
-op could be a lambda or GPU shader snippet like dot(E, H) or abs(E)**2.
+- region: where the fields are sampled
+- temporal reduction: how data is accumulated in time
+- spatial reduction: whether raw field maps or integrated quantities are returned
 
-temporal_reduction defines whether to store time-series, accumulate FFTs, or just instantaneous values.
+For the DFT workflow, BeamZ should treat the complex field phasor as the primary frequency-domain monitor output.
 
-spatial_reduction defines whether to integrate or store field maps.
+That means:
 
-Then:
+- a DFT monitor samples selected components over a region
+- the solver accumulates complex phasors at chosen frequencies
+- flux, mode overlap, and S-parameters are derived from those phasors
+- scheduling stays on the same `Monitor` object via `record_*`, `freq_*`, and `dft_*` fields
+- BeamZ does not split this into a `DFTMonitor` or other subclass hierarchy
 
-“flux monitor” = op = cross(E,H).n, temporal=DFT, spatial=integrate
+See:
 
-“field snapshot” = op = E, temporal=instant, spatial=none
-
-“mode monitor” = op = dot(E, E_mode*), temporal=DFT, spatial=integrate
-
-“energy monitor” = op = |E|^2 + |H|^2, temporal=accumulate, spatial=integrate
-
-All the same code path, just different parameters.
+- [`docs/dft-monitor-math.md`](../../../docs/dft-monitor-math.md) for the mathematical model
+- [`docs/superpowers/specs/2026-04-01-dft-monitor-design.md`](../../../docs/superpowers/specs/2026-04-01-dft-monitor-design.md) for the BeamZ-specific design direction

@@ -237,3 +237,42 @@ class TestFresnelReflection:
             assert (
                 max_field < max_reasonable
             ), f"Field explosion at interface: snapshot {i}, max={max_field:.2e}"
+
+
+def test_run_perf_mode_routes_to_run_compiled_and_invalidates_modal_cache(monkeypatch):
+    sim = Simulation.__new__(Simulation)
+    sim._modal_analysis_cache = {"waves": {"cached": object()}}
+    seen = {}
+
+    def fake_run_compiled(
+        self, num_steps=None, record_interval=None, record_fields=None, progress=True
+    ):
+        seen["args"] = (num_steps, record_interval, record_fields, progress)
+        assert self._modal_analysis_cache is None
+        return {"mode": "perf"}
+
+    monkeypatch.setattr(Simulation, "run_compiled", fake_run_compiled)
+    result = sim.run(save_fields=["Ez"], field_subsample=8, progress=False)
+
+    assert result == {"mode": "perf"}
+    assert seen["args"] == (None, 8, ["Ez"], False)
+
+
+def test_run_debug_mode_routes_to_visualization_and_invalidates_modal_cache(
+    monkeypatch,
+):
+    import beamz.visual.runner as visual_runner
+
+    sim = Simulation.__new__(Simulation)
+    sim._modal_analysis_cache = {"waves": {"cached": object()}}
+
+    def fake_run_with_visualization(simulation, **kwargs):
+        assert simulation is sim
+        assert simulation._modal_analysis_cache is None
+        assert kwargs["animate_live"] == "Ez"
+        return {"mode": "debug"}
+
+    monkeypatch.setattr(visual_runner, "run_with_visualization", fake_run_with_visualization)
+    result = sim.run(animate_live="Ez")
+
+    assert result == {"mode": "debug"}

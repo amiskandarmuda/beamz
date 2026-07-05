@@ -663,6 +663,65 @@ def test_extract_port_waves_dft_modal_coefficients_synthetic(monkeypatch):
     np.testing.assert_allclose(waves["o2"]["a_minus"], b_out, rtol=1e-9, atol=1e-9)
 
 
+def test_extract_port_waves_dft_reuses_cached_projections_within_run(monkeypatch):
+    freqs = np.array([1.0, 2.0], dtype=float)
+    mode_matrix = np.array([[1.0, 1.0], [1.0, -1.0]], dtype=np.complex128)
+    pinv = np.linalg.pinv(mode_matrix)
+    dft_map = {
+        ("m_src", "Ez"): np.ones((2, 1), dtype=np.complex128),
+        ("m_src", "Hy"): np.ones((2, 1), dtype=np.complex128),
+        ("m_ref", "Ez"): np.ones((2, 1), dtype=np.complex128),
+        ("m_ref", "Hy"): np.ones((2, 1), dtype=np.complex128),
+        ("m_out", "Ez"): np.ones((2, 1), dtype=np.complex128),
+        ("m_out", "Hy"): np.ones((2, 1), dtype=np.complex128),
+    }
+    calls = {"sample": 0, "projection": 0}
+
+    def fake_sample(self, monitor, component, frequencies):
+        calls["sample"] += 1
+        assert np.allclose(frequencies, freqs)
+        return np.asarray(frequencies, dtype=float), dft_map[(monitor.name, component)]
+
+    def fake_projection(self, spec, monitor, frequency, cache, mode_pad_cells=6):
+        del spec, monitor, frequency, cache, mode_pad_cells
+        calls["projection"] += 1
+        return {
+            "e_component": "Ez",
+            "h_component": "Hy",
+            "pinv": pinv,
+            "condition_number": 1.0,
+        }
+
+    monkeypatch.setattr(Simulation, "_sample_monitor_component_dft", fake_sample)
+    monkeypatch.setattr(Simulation, "_build_port_projection", fake_projection)
+
+    sim = Simulation.__new__(Simulation)
+    sim.is_3d = False
+    sim.plane_2d = "xy"
+    sim.devices = [
+        Monitor(start=(0.0, 0.0), end=(0.0, 1.0), name="m_src", dft_enabled=True, dft_frequencies=freqs),
+        Monitor(start=(0.0, 0.0), end=(0.0, 1.0), name="m_ref", dft_enabled=True, dft_frequencies=freqs),
+        Monitor(start=(1.0, 0.0), end=(1.0, 1.0), name="m_out", dft_enabled=True, dft_frequencies=freqs),
+    ]
+
+    ports = [
+        PortSpec(
+            name="o1",
+            monitor_name="m_src",
+            reference_monitor="m_ref",
+            direction="+x",
+            polarization="tm",
+        ),
+        PortSpec(name="o2", monitor_name="m_out", direction="+x", polarization="tm"),
+    ]
+    waves_a = sim.extract_port_waves_dft(ports=ports, frequencies=freqs)
+    waves_b = sim.extract_port_waves_dft(ports=ports, frequencies=freqs)
+
+    assert waves_a is waves_b
+    assert calls["sample"] == 6
+    assert calls["projection"] == 6
+
+
 def test_get_S_matrix_modal_dft_keys_shapes_and_valid_mask(monkeypatch):
     sim = Simulation.__new__(Simulation)
     sim.devices = []
