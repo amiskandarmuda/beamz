@@ -1,0 +1,35 @@
+{
+  "binary_objective": 0.7931725978851318,
+  "extended_binary_objective": 0.7931725978851318,
+  "objective_relative_duration_change": 0.0,
+  "efficiency_wavelengths_nm": [
+    500.0,
+    550.0,
+    600.0,
+    650.0,
+    700.0
+  ],
+  "focusing_efficiency": [
+    0.7813177547565462,
+    0.7420458456306472,
+    0.6601126761197408,
+    0.6169126259650118,
+    0.6122939692677628
+  ],
+  "extended_focusing_efficiency": [
+    0.7813011787535284,
+    0.7420127934022155,
+    0.6601312733301423,
+    0.6169234207059141,
+    0.6122907143757272
+  ],
+  "efficiency_absolute_duration_change": [
+    1.657600301774309e-05,
+    3.3052228431751374e-05,
+    1.859721040153861e-05,
+    1.0794740902264621e-05,
+    3.254892035564616e-06
+  ],
+  "final_design_mirror_error": 0.0,
+  "duration_check_passed": true
+}

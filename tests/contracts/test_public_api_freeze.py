@@ -163,6 +163,8 @@ EXPECTED_EXPORTS = {
         "UniformInitializationSpec",
         "utils",
         "ModePower",
+        "FieldIntensity",
+        "TimeIntegratedIntensity",
         "SoftMinModePower",
         "WeightedObjective",
         "TopologyProblem",

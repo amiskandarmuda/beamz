@@ -1,0 +1,122 @@
+[
+  {
+    "dx_um": 0.025,
+    "duration_fs": 240,
+    "checkpoint_interval": "sqrt(T)",
+    "score": 1.4334163665771484,
+    "perturbations": {
+      "central_patch": {
+        "derivative": -0.2229059785604477,
+        "finite_differences": [
+          -0.22286176681518555,
+          -0.22251605987548828
+        ],
+        "max_relative_fd_error": 0.0017492518032829407
+      },
+      "upper_patch": {
+        "derivative": 0.09634654968976974,
+        "finite_differences": [
+          0.09636878967285156,
+          0.09670257568359375
+        ],
+        "max_relative_fd_error": 0.00369526459401388
+      },
+      "lower_patch": {
+        "derivative": 0.07984627038240433,
+        "finite_differences": [
+          0.07985830307006836,
+          0.08006095886230469
+        ],
+        "max_relative_fd_error": 0.002688772798931769
+      },
+      "broad_patch": {
+        "derivative": -0.2493569552898407,
+        "finite_differences": [
+          -0.2494335174560547,
+          -0.24945735931396484
+        ],
+        "max_relative_fd_error": 0.0004026517889081563
+      }
+    }
+  },
+  {
+    "dx_um": 0.0125,
+    "duration_fs": 240,
+    "checkpoint_interval": "sqrt(T)",
+    "score": 1.4396083354949951,
+    "perturbations": {
+      "central_patch": {
+        "derivative": -0.22173050045967102,
+        "finite_differences": [
+          -0.22172927856445312,
+          -0.22172927856445312
+        ],
+        "max_relative_fd_error": 5.510722319944204e-06
+      },
+      "upper_patch": {
+        "derivative": 0.09224589169025421,
+        "finite_differences": [
+          0.09218454360961914,
+          0.09224414825439453
+        ],
+        "max_relative_fd_error": 0.0006650494619431625
+      },
+      "lower_patch": {
+        "derivative": 0.08398696035146713,
+        "finite_differences": [
+          0.08392333984375,
+          0.08382797241210938
+        ],
+        "max_relative_fd_error": 0.0018930074227288102
+      },
+      "broad_patch": {
+        "derivative": -0.24921110272407532,
+        "finite_differences": [
+          -0.24911165237426758,
+          -0.24895668029785156
+        ],
+        "max_relative_fd_error": 0.0010209112814104815
+      }
+    }
+  },
+  {
+    "dx_um": 0.00625,
+    "duration_fs": 240,
+    "checkpoint_interval": "sqrt(T)",
+    "score": 1.4430046081542969,
+    "perturbations": {
+      "central_patch": {
+        "derivative": -0.22106437385082245,
+        "finite_differences": [
+          -0.2209305763244629,
+          -0.2208709716796875
+        ],
+        "max_relative_fd_error": 0.0008748681108854718
+      },
+      "upper_patch": {
+        "derivative": 0.09047679603099823,
+        "finite_differences": [
+          0.09039640426635742,
+          0.0905752182006836
+        ],
+        "max_relative_fd_error": 0.0010878167000038703
+      },
+      "lower_patch": {
+        "derivative": 0.08633145689964294,
+        "finite_differences": [
+          0.086212158203125,
+          0.08640289306640625
+        ],
+        "max_relative_fd_error": 0.001381868218170169
+      },
+      "broad_patch": {
+        "derivative": -0.24879546463489532,
+        "finite_differences": [
+          -0.24794340133666992,
+          -0.24819374084472656
+        ],
+        "max_relative_fd_error": 0.003424754142828916
+      }
+    }
+  }
+]

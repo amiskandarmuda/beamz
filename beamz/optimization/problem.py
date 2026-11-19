@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import warnings
 
 import jax
 import jax.numpy as jnp
@@ -12,12 +13,19 @@ from jax.core import Tracer
 from beamz._cache_tokens import cache_token
 from beamz.const import LIGHT_SPEED
 from beamz.design.materials import Material
-from beamz.devices.monitors import FieldMonitor, ModeMonitor
-from beamz.devices.sources import GaussianBeamSource, ModeSource
+from beamz.devices.monitors import FieldMonitor, FieldRecorder, ModeMonitor
+from beamz.devices.sources import (
+    CustomSource,
+    GaussianBeamSource,
+    GaussianSource,
+    ModeSource,
+)
 from beamz.simulation.differentiable import (
     TOPOLOGY_NUMERICS_VERSION,
-    topology_coefficients,
+    _cell_centers_to_yee,
+    coefficients_from_yee_permittivity,
     topology_material_grid,
+    topology_yee_permittivity,
 )
 from beamz.simulation.execute import (
     _compiled_source_launch_powers,
@@ -29,7 +37,12 @@ from beamz.simulation.results import SimulationResults
 
 from ._validation import check_density, step_count
 from .autodiff import transform_density
-from .objectives import ModePower, WeightedObjective
+from .objectives import (
+    FieldIntensity,
+    ModePower,
+    TimeIntegratedIntensity,
+    WeightedObjective,
+)
 from .polygonize import density_to_polygons
 from .result import TopologyResult, load_result
 from .topology import TopologySpec, TopologyState, _readonly_array
@@ -39,7 +52,7 @@ class TopologyProblem:
     """Optimize a topology region against a scalar modal objective.
 
     Both backends support uniform 2D xy or 3D grids, scalar lossless dielectrics,
-    a fixed mode or Gaussian-beam source, and spectral monitors. The default uses
+    a fixed mode/beam source or 2D Gaussian emitters, and spectral monitors. The default uses
     the exact JAX derivative with chunk checkpointing, including CPML and DFT recurrences. Geometry,
     port modes, boundaries, timestep, and run length stay fixed across iterations.
 
@@ -49,17 +62,37 @@ class TopologyProblem:
         Base simulation containing the fixed geometry, source, and monitors.
     topology : TopologySpec
         Existing density transform, design mask, and optimizer configuration.
-    objective : ModePower, SoftMinModePower, or WeightedObjective
-        Modal power averaged across selected frequencies, or a weighted combination
-        rewarding transmission and penalizing reflection/unwanted-port power.
-        SoftMinModePower targets the weakest selected frequencies instead.
+    objective : ModePower, FieldIntensity, TimeIntegratedIntensity, or WeightedObjective
+        Frequency-domain modal power/intensity, a frequency-free integral of
+        squared recorded fields, or a weighted combination.
     checkpoint_interval : int, default=32
         Timestep chunk length for reverse-mode rematerialization. ``None`` retains
         ordinary reverse-mode history and is intended for small reference tests.
-    gradient_backend : {"autodiff", "adjoint"}, default="autodiff"
+    gradient_backend : {"autodiff", "frequency", "time"}, default="autodiff"
         Exact checkpointed differentiation through FDTD, or a spectral Maxwell
         adjoint after a pulsed FDTD forward run. The latter runs adjoint FDTD
         simulations and requires decayed fields and full-run rectangular monitors.
+        ``time`` is the 2D finite-horizon reference: one explicit reverse
+        sweep with design-region electric increments retained every timestep.
+    sampling_stride : int or "auto", default=1
+        For the time backend, retain one fine-step electric increment every k steps
+        or field per k steps and accumulate with rectangle weights (shortened for
+        the final partial interval). One gives the full-sampling reference.
+        Larger values approximate the gradient; bandwidth/endpoint effects must
+        be validated. FDTD and monitor sampling still execute every timestep.
+        "auto" resolves floor(1/(2*f_max*safety*dt)), clamped to [1, num_steps].
+    sampling_max_frequency : float or None
+        Declared upper bound in Hz covering forward and adjoint responses;
+        required for automatic stride calculation. Not inferred from the source.
+    sampling_safety_factor : float, default=1.1
+        Multiplier >= 1 on the declared bound. Does not certify a gradient error.
+    overlap_form : {"increment", "field"}, default="increment"
+        Sample -lambda*dE/eps, or forward E times adjacent dual differences/eps.
+        Both are exact at stride one; sampled quadratures may differ.
+    material_sampling : {"linear", "nearest"}, default="linear"
+        Linear sampling preserves fixed raster interfaces. Nearest sampling
+        reproduces the low-level 2D cell sampler and requires a homogeneous
+        background design with no fixed structures.
     adjoint_decay_tolerance : float, default=1e-4
         Maximum terminal/peak field norm for the spectral backend. This check is
         necessary, but run-duration convergence must still be verified.
@@ -69,16 +102,82 @@ class TopologyProblem:
         self,
         simulation,
         topology: TopologySpec,
-        objective: ModePower | WeightedObjective | None = None,
+        objective: ModePower
+        | FieldIntensity
+        | TimeIntegratedIntensity
+        | WeightedObjective
+        | None = None,
         *,
         checkpoint_interval: int | None = 32,
         gradient_backend="autodiff",
         adjoint_decay_tolerance=1e-4,
         adjoint_source_grouping="frequency",
         output_monitor_names=None,
+        material_sampling="linear",
+        sampling_stride=1,
+        sampling_max_frequency=None,
+        sampling_safety_factor=1.1,
+        overlap_form="increment",
     ):
-        if gradient_backend not in ("autodiff", "adjoint"):
-            raise ValueError("gradient_backend must be 'autodiff' or 'adjoint'.")
+        backend_aliases = {"adjoint": "frequency"}
+        if gradient_backend in backend_aliases:
+            replacement = backend_aliases[gradient_backend]
+            warnings.warn(
+                f"gradient_backend={gradient_backend!r} is deprecated; use {replacement!r}.",
+                DeprecationWarning,
+                stacklevel=2,
+            )
+            gradient_backend = replacement
+        if gradient_backend not in ("autodiff", "frequency", "time"):
+            raise ValueError("gradient_backend must be autodiff, frequency, or time.")
+        automatic = isinstance(sampling_stride, str) and sampling_stride == "auto"
+        if not automatic and (
+            isinstance(sampling_stride, (bool, np.bool_))
+            or not isinstance(sampling_stride, (int, np.integer))
+            or sampling_stride < 1
+        ):
+            raise ValueError("sampling_stride must be a positive integer or auto.")
+        if sampling_max_frequency is not None and (
+            isinstance(sampling_max_frequency, (bool, np.bool_))
+            or not isinstance(
+                sampling_max_frequency, (int, float, np.integer, np.floating)
+            )
+            or not np.isfinite(sampling_max_frequency)
+            or sampling_max_frequency <= 0
+        ):
+            raise ValueError(
+                "sampling_max_frequency must be finite and positive in Hz."
+            )
+        if automatic and sampling_max_frequency is None:
+            raise ValueError(
+                "Automatic sampling requires sampling_max_frequency in Hz."
+            )
+        if (
+            not isinstance(
+                sampling_safety_factor, (int, float, np.integer, np.floating)
+            )
+            or isinstance(sampling_safety_factor, (bool, np.bool_))
+            or not np.isfinite(sampling_safety_factor)
+            or sampling_safety_factor < 1
+        ):
+            raise ValueError("sampling_safety_factor must be finite and at least one.")
+        if overlap_form not in ("increment", "field"):
+            raise ValueError("overlap_form must be increment or field.")
+        if gradient_backend != "time" and (
+            automatic
+            or sampling_stride != 1
+            or sampling_max_frequency is not None
+            or sampling_safety_factor != 1.1
+            or overlap_form != "increment"
+        ):
+            raise ValueError("Temporal sampling requires gradient_backend='time'.")
+        self.requested_sampling_stride = "auto" if automatic else int(sampling_stride)
+        self.sampling_stride = 1 if automatic else int(sampling_stride)
+        self.sampling_max_frequency = (
+            None if sampling_max_frequency is None else float(sampling_max_frequency)
+        )
+        self.sampling_safety_factor = float(sampling_safety_factor)
+        self.overlap_form = overlap_form
         if (
             isinstance(adjoint_decay_tolerance, bool)
             or not isinstance(adjoint_decay_tolerance, (int, float))
@@ -93,24 +192,58 @@ class TopologyProblem:
         self.adjoint_source_grouping = adjoint_source_grouping
         self.gradient_backend = gradient_backend
         self.adjoint_decay_tolerance = float(adjoint_decay_tolerance)
+        if material_sampling not in ("linear", "nearest"):
+            raise ValueError("material_sampling must be linear or nearest.")
+        self.material_sampling = material_sampling
         self.simulation = simulation
         self.topology = topology
         self.objective = objective
         if objective is not None and not isinstance(
-            objective, (ModePower, WeightedObjective)
+            objective,
+            (ModePower, FieldIntensity, TimeIntegratedIntensity, WeightedObjective),
         ):
             raise TypeError(
-                "TopologyProblem supports ModePower and weighted modal objectives."
+                "TopologyProblem supports power/intensity and weighted objectives."
             )
         if objective is None and not output_monitor_names:
             raise ValueError("Supply an objective or output_monitor_names.")
+        self.has_time_objective = objective is not None and any(
+            isinstance(t, TimeIntegratedIntensity) for t in objective.terms
+        )
+        if self.has_time_objective and gradient_backend == "frequency":
+            raise ValueError(
+                "Time-integrated objectives require autodiff or time, not the frequency backend."
+            )
         self.frequency_requests = (
-            tuple((term.monitor, term.frequencies) for term in objective.terms)
+            tuple(
+                (term.monitor, term.frequencies)
+                for term in objective.terms
+                if not isinstance(term, TimeIntegratedIntensity)
+            )
             if objective is not None
             else tuple((name, None) for name in output_monitor_names or ())
         )
         self.checkpoint_interval = checkpoint_interval
         self.program = simulation.compile(backend="jax")
+        self.nyquist_stride = None
+        if self.sampling_max_frequency is not None:
+            rate = (
+                2
+                * self.sampling_max_frequency
+                * self.sampling_safety_factor
+                * self.program.config.dt
+            )
+            # Cap at the finite horizon before reciprocation, handling tiny
+            # positive bounds without overflow or a zero denominator.
+            self.nyquist_stride = (
+                self.program.config.num_steps
+                if rate <= 1 / self.program.config.num_steps
+                else max(1, int(np.floor(1 / rate)))
+            )
+            if automatic:
+                self.sampling_stride = min(
+                    self.program.config.num_steps, self.nyquist_stride
+                )
         self._validate()
         self._mask = jnp.asarray(topology.region_mask)
         self._base_eps = jnp.asarray(self.program.grid.material_grid.permittivity)
@@ -136,12 +269,12 @@ class TopologyProblem:
         spectra = [
             term.bind_spectrum(empty_results, self.program, cache)
             for term in (() if objective is None else objective.terms)
+            if not isinstance(term, TimeIntegratedIntensity)
         ]
         scan = build_scan(self.program, checkpoint_interval=checkpoint_interval)
 
         def simulate(density, beta):
-            eps = self._permittivity(density, beta)
-            coefficients = topology_coefficients(self.program, eps, self._mask)
+            coefficients = self._coefficients(density, beta)
             return scan(self._initial, coefficients)
 
         def evaluate(density, beta):
@@ -158,10 +291,14 @@ class TopologyProblem:
         self._modal_data_bindings = {}
         self._binding_results = empty_results
         self._spectral_adjoint = None
-        if gradient_backend == "adjoint":
+        if gradient_backend in ("frequency", "time"):
             from beamz.simulation.spectral_adjoint import SpectralAdjoint
+            from beamz.simulation.time_adjoint import TimeDomainAdjoint
 
-            self._spectral_adjoint = SpectralAdjoint(
+            backend = (
+                TimeDomainAdjoint if gradient_backend == "time" else SpectralAdjoint
+            )
+            self._spectral_adjoint = backend(
                 self, reduce_objective, decay_tolerance=self.adjoint_decay_tolerance
             )
             self._value_and_grad = self._spectral_adjoint.value_and_grad
@@ -172,6 +309,12 @@ class TopologyProblem:
                 topology,
                 objective or self.frequency_requests,
                 gradient_backend,
+                material_sampling,
+                self.sampling_stride,
+                self.requested_sampling_stride,
+                self.sampling_max_frequency,
+                self.sampling_safety_factor,
+                self.overlap_form,
                 self.adjoint_decay_tolerance,
                 adjoint_source_grouping,
             )
@@ -218,13 +361,120 @@ class TopologyProblem:
                     raise ValueError(
                         "Requested monitor frequencies are not included in this adjoint problem's objective."
                     )
-            re, im, weights = self._spectral_adjoint._monitor_run(
+            data = self._spectral_adjoint._monitor_run(
                 values, jnp.asarray(beta, dtype=jnp.float32)
             )
-            state = self._initial._replace(
-                dft_vec_re=re, dft_vec_im=im, dft_weight_sum=weights
-            )
+            state = self._spectral_adjoint._monitor_state(data)
         return self._modal_data_bindings[names](state)
+
+    def _validate_sources(self):
+        sim, program = self.simulation, self.program
+        if self.material_sampling == "nearest" and (
+            program.config.is_3d or sim.design.structures
+        ):
+            raise ValueError(
+                "Nearest topology sampling requires a 2D homogeneous background design."
+            )
+        fixed_sources = bool(sim.sources) and all(
+            isinstance(s, (GaussianSource, CustomSource)) for s in sim.sources
+        )
+        if fixed_sources and (
+            program.config.is_3d
+            or self.objective is None
+            or any(
+                isinstance(t, ModePower)
+                for t in (() if self.objective is None else self.objective.terms)
+            )
+        ):
+            raise ValueError(
+                "Fixed GaussianSource/CustomSource collections require 2D field-intensity objectives."
+            )
+        if not fixed_sources and (
+            len(sim.sources) != 1
+            or not isinstance(sim.sources[0], (ModeSource, GaussianBeamSource))
+        ):
+            raise ValueError(
+                "TopologyProblem requires exactly one fixed ModeSource or GaussianBeamSource."
+            )
+
+    def _validate_custom_sources(self):
+        from scipy.ndimage import binary_dilation
+
+        sources = self.simulation.sources
+        custom = {i for i, s in enumerate(sources) if isinstance(s, CustomSource)}
+        if not custom:
+            return
+        # All custom currents are fixed, real, electric post-update injections.
+        for i in custom:
+            source = sources[i]
+            if (
+                source.timing != "e"
+                or source.component not in ("Ex", "Ey", "Ez")
+                or np.iscomplexobj(source.waveform)
+                or not np.isfinite(np.asarray(source.waveform)).all()
+                or not np.isfinite(np.asarray(source.coeff)).all()
+            ):
+                raise ValueError(
+                    "Topology custom sources must be fixed real electric e-phase injections."
+                )
+        protected = binary_dilation(self.topology.region_mask, iterations=2)
+        for source in self.program.sources:
+            if source.source_index in custom:
+                affected = np.asarray(
+                    _cell_centers_to_yee(
+                        protected.astype(np.float32),
+                        source.component,
+                        self.program.config.polarization_2d,
+                    )
+                )
+                if np.any(affected[source.index] * np.asarray(source.coeff)):
+                    raise ValueError(
+                        "Keep CustomSource injection supports outside the design region."
+                    )
+
+    def _validate_gaussian_clearance(self, device, coordinates):
+        sim = self.simulation
+        # Gaussian injection is truncated at four widths. Keep all affected
+        # Yee supports (plus a sampling margin) outside trainable cells.
+        near = np.ones(coordinates[0].shape, dtype=bool)
+        for a, indices in enumerate(coordinates):
+            near &= (
+                np.abs(indices * sim.resolution - device.position[a])
+                <= 4 * device.width + 2 * sim.resolution
+            )
+        if np.any(near):
+            raise ValueError(
+                "Keep GaussianSource injection supports outside the design region."
+            )
+
+    def _validate_monitors(self):
+        sim, program = self.simulation, self.program
+        if not all(
+            isinstance(monitor, (ModeMonitor, FieldMonitor))
+            or (
+                self.has_time_objective
+                and isinstance(monitor, FieldRecorder)
+                and monitor.region == "slice"
+                and monitor.interval == 1
+            )
+            for monitor in sim.monitors
+        ):
+            raise ValueError(
+                "TopologyProblem requires spectral monitors or interval-one slice recorders for time objectives."
+            )
+        if not program.config.is_3d and any(
+            np.argmin(m.size) == 2 for m in sim.monitors
+        ):
+            raise ValueError("2D optimization monitors must be lines normal to x or y.")
+        monitor_names = {monitor.name for monitor in sim.monitors}
+        for term in () if self.objective is None else self.objective.terms:
+            if term.monitor not in monitor_names:
+                raise ValueError("Objective monitor is not present in the simulation.")
+            if (
+                term.reference_monitor is not None
+                and term.reference_monitor not in monitor_names
+            ):
+                raise ValueError("Reference monitor is not present in the simulation.")
 
     def _validate(self):
         sim, spec, program = self.simulation, self.topology, self.program
@@ -298,31 +548,9 @@ class TopologyProblem:
                 )
             if not np.allclose(getattr(grid, f"mu_h{axis}"), 1):
                 raise ValueError("TopologyProblem requires relative permeability one.")
-        if len(sim.sources) != 1 or not isinstance(
-            sim.sources[0], (ModeSource, GaussianBeamSource)
-        ):
-            raise ValueError(
-                "TopologyProblem requires exactly one fixed ModeSource or GaussianBeamSource."
-            )
-        if not all(
-            isinstance(monitor, (ModeMonitor, FieldMonitor)) for monitor in sim.monitors
-        ):
-            raise ValueError(
-                "TopologyProblem accepts frequency-domain ModeMonitor/FieldMonitor only."
-            )
-        if not program.config.is_3d and any(
-            np.argmin(m.size) == 2 for m in sim.monitors
-        ):
-            raise ValueError("2D spectral monitors must be lines normal to x or y.")
-        monitor_names = {monitor.name for monitor in sim.monitors}
-        for term in () if self.objective is None else self.objective.terms:
-            if term.monitor not in monitor_names:
-                raise ValueError("Objective monitor is not present in the simulation.")
-            if (
-                term.reference_monitor is not None
-                and term.reference_monitor not in monitor_names
-            ):
-                raise ValueError("Reference monitor is not present in the simulation.")
+        self._validate_sources()
+        self._validate_custom_sources()
+        self._validate_monitors()
         min_eps = min(spec.eps_min, float(np.min(grid.permittivity)))
         cfl = (
             sim.resolution
@@ -345,6 +573,11 @@ class TopologyProblem:
             *sim.sources,
             *(m for m in sim.monitors if isinstance(m, ModeMonitor)),
         ):
+            if isinstance(device, CustomSource):
+                continue
+            if isinstance(device, GaussianSource):
+                self._validate_gaussian_clearance(device, coordinates)
+                continue
             axis = (
                 "xyz".index(device.direction[-1])
                 if isinstance(device, GaussianBeamSource)
@@ -398,6 +631,19 @@ class TopologyProblem:
             **self.topology._transform_options,
         )
 
+    def _yee_permittivity(self, density, beta):
+        return topology_yee_permittivity(
+            self.program,
+            self._permittivity(density, beta),
+            self._mask,
+            sampling=self.material_sampling,
+        )
+
+    def _coefficients(self, density, beta):
+        return coefficients_from_yee_permittivity(
+            self.program, self._yee_permittivity(density, beta)
+        )
+
     def _permittivity(self, density, beta):
         physical = self._physical_density(density, beta)
         spec = self.topology
@@ -443,7 +689,7 @@ class TopologyProblem:
 
     @property
     def gradient_diagnostics(self):
-        """Return spectral decay/solve diagnostics from the last gradient call."""
+        """Return storage/solve diagnostics from the last adjoint gradient call."""
         if (
             self._spectral_adjoint is None
             or self._spectral_adjoint.last_diagnostics is None
@@ -460,6 +706,10 @@ class TopologyProblem:
         spectrum. Keeping these physical values separate from the weighted score
         makes transmission, reflection, and crosstalk individually inspectable.
         """
+        if self.has_time_objective:
+            raise ValueError(
+                "Time-integrated objectives have no frequency spectrum; inspect the recorder trace."
+            )
         values = tuple(
             np.asarray(v)
             for v in self._spectra(self._density(density), self._beta(beta))
@@ -575,7 +825,15 @@ class TopologyProblem:
     def material_simulation(self, density, *, beta=1.0):
         """Create an ordinary simulation with the identical density material map."""
         eps = self._permittivity(self._density(density), self._beta(beta))
-        materials = topology_material_grid(self.program, eps, self._mask)
+        materials = topology_material_grid(
+            self.program,
+            eps,
+            self._mask,
+            sampling=self.material_sampling,
+            yee_permittivity=self._yee_permittivity(
+                self._density(density), self._beta(beta)
+            ),
+        )
         return self.simulation.updated_copy(material_grid=materials)
 
     to_simulation = material_simulation

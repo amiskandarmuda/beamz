@@ -21,14 +21,56 @@ from beamz.const import EPS_0, MU_0
 from beamz.simulation import kernels
 from beamz.simulation.differentiable import (
     _cell_centers_to_yee,
-    topology_coefficients,
-    topology_yee_permittivity,
 )
 from beamz.simulation.execute import build_step_context, forward_step
 from beamz.simulation.observe import monitor_dft_sample_scale
 
 _IMPEDANCE = np.sqrt(MU_0 / EPS_0)
 _COMPONENTS = ("ex", "ey", "ez", "hx", "hy", "hz")
+
+
+def build_adjoint_transition(problem, names, e_names, *, dtype):
+    """Source-free Yee/CPML transition in a balanced field/auxiliary basis."""
+    program = problem.program
+    ctx = build_step_context(program)
+    kernel = kernels.select_update_kernel(ctx)
+    initial = problem._initial
+    dx = program.config.resolution
+    # Balance the state units before transposition: E, Z0 H, dx psi_H,
+    # Z0 dx psi_E. Adjoint arrays are dual variables in this scaled basis.
+    zero = tuple(jnp.zeros_like(getattr(initial, name), dtype=dtype) for name in names)
+    zero += tuple(jnp.zeros_like(v, dtype=dtype) for v in initial.cpml_psi_h_terms)
+    zero += tuple(jnp.zeros_like(v, dtype=dtype) for v in initial.cpml_psi_e_terms)
+    nfields = len(names)
+    nhpsi = len(initial.cpml_psi_h_terms)
+    scales = tuple(1.0 if name in e_names else _IMPEDANCE for name in names)
+    scales += (dx,) * nhpsi + (_IMPEDANCE * dx,) * len(initial.cpml_psi_e_terms)
+
+    def transition(physics, coefficients):
+        values = tuple(v / scale for v, scale in zip(physics, scales, strict=True))
+        state = initial._replace(
+            **dict(zip(names, values[:nfields], strict=True)),
+            cpml_psi_h_terms=values[nfields : nfields + nhpsi],
+            cpml_psi_e_terms=values[nfields + nhpsi :],
+        )
+        state = kernel.update_h(state, ctx, coefficients)
+        metallic = ctx.boundary.metallic
+        hx, hy, hz = kernels.apply_post_source_boundaries(
+            (state.hx, state.hy, state.hz),
+            (metallic.hx_mask, metallic.hy_mask, metallic.hz_mask),
+        )
+        state = state._replace(hx=hx, hy=hy, hz=hz)
+        state = kernel.update_e(state, ctx, coefficients)
+        ex, ey, ez = kernels.apply_post_source_boundaries(
+            (state.ex, state.ey, state.ez),
+            (metallic.ex_mask, metallic.ey_mask, metallic.ez_mask),
+        )
+        state = state._replace(ex=ex, ey=ey, ez=ez)
+        fields = tuple(getattr(state, name) for name in names)
+        values = fields + state.cpml_psi_h_terms + state.cpml_psi_e_terms
+        return tuple(v * scale for v, scale in zip(values, scales, strict=True))
+
+    return zero, scales, transition
 
 
 class SpectralAdjoint:
@@ -84,16 +126,11 @@ class SpectralAdjoint:
         )
         self._build_forward()
 
-        def objective(re, im, weights):
-            state = problem._initial._replace(
-                dft_vec_re=re, dft_vec_im=im, dft_weight_sum=weights
-            )
-            return reduce_objective(state)
+        def objective(*data):
+            return reduce_objective(self._monitor_state(data))
 
         def material_map(density, beta):
-            eps = topology_yee_permittivity(
-                program, problem._permittivity(density, beta), problem._mask
-            )
+            eps = problem._yee_permittivity(density, beta)
             return tuple(
                 eps["xyz".index(name[-1])].ravel()[idx]
                 for name, idx in zip(self.e_names, self.design_indices, strict=True)
@@ -109,7 +146,7 @@ class SpectralAdjoint:
 
         def monitor_forward(density, beta):
             state, electric_dfts = self._checked_forward(density, beta)
-            data = (state.dft_vec_re, state.dft_vec_im, state.dft_weight_sum)
+            data = self._monitor_data(state)
             return data, (density, beta, electric_dfts)
 
         @jax.custom_vjp
@@ -118,10 +155,7 @@ class SpectralAdjoint:
 
         def monitor_backward(residual, cotangents):
             density, beta, electric_dfts = residual
-            grad_re, grad_im, _weight_gradient = cotangents
-            # Monitor normalization weights depend on the fixed sampling plan,
-            # not material values; their material derivative is zero.
-            return self._backward(density, beta, electric_dfts, grad_re, grad_im)
+            return self._backward_data(density, beta, electric_dfts, cotangents)
 
         monitor_run.defvjp(monitor_forward, monitor_backward)
         self._monitor_run = monitor_run
@@ -131,6 +165,21 @@ class SpectralAdjoint:
             lambda density, beta: objective(*monitor_run(density, beta))
         )
 
+    supports_recorders = False
+
+    def _monitor_data(self, state):
+        return state.dft_vec_re, state.dft_vec_im, state.dft_weight_sum
+
+    def _monitor_state(self, data):
+        re, im, weights = data
+        return self.problem._initial._replace(
+            dft_vec_re=re, dft_vec_im=im, dft_weight_sum=weights
+        )
+
+    def _backward_data(self, density, beta, history, cotangents):
+        # Sampling weights depend on the fixed plan, not material values.
+        return self._backward(density, beta, history, cotangents[0], cotangents[1])
+
     def _validate(self):
         program = self.program
         if program.boundary.periodic_axes:
@@ -138,6 +187,12 @@ class SpectralAdjoint:
                 "adjoint does not support periodic boundaries; use gradient_backend='autodiff'."
             )
         for mon in program.monitors:
+            if mon.recorder_index >= 0:
+                if self.supports_recorders and mon.record_interval == 1:
+                    continue
+                raise ValueError(
+                    "This adjoint does not support the configured field recorder."
+                )
             if (
                 mon.dft_window_code != 0
                 or mon.dft_record_interval != 1
@@ -156,8 +211,7 @@ class SpectralAdjoint:
         indices = tuple(jnp.asarray(idx) for idx in self.design_indices)
 
         def run(density, beta):
-            eps = problem._permittivity(density, beta)
-            coefficients = topology_coefficients(program, eps, problem._mask)
+            coefficients = problem._coefficients(density, beta)
             dfts = tuple(
                 jnp.zeros((frequencies.size, idx.size), dtype=jnp.complex64)
                 for idx in indices
@@ -204,53 +258,11 @@ class SpectralAdjoint:
     def _build_adjoint(self):
         problem, program = self.problem, self.program
         ctx = build_step_context(program)
-        kernel = kernels.select_update_kernel(ctx)
-        initial = problem._initial
-        dx = program.config.resolution
-        # Balance the state units before transposition: E, Z0 H, dx psi_H,
-        # Z0 dx psi_E. Adjoint arrays are dual variables in this scaled basis.
-        zero = tuple(
-            jnp.zeros_like(getattr(initial, name), dtype=jnp.complex64)
-            for name in self.names
+        zero, _, transition = build_adjoint_transition(
+            problem, self.names, self.e_names, dtype=jnp.complex64
         )
-        zero += tuple(
-            jnp.zeros_like(v, dtype=jnp.complex64) for v in initial.cpml_psi_h_terms
-        )
-        zero += tuple(
-            jnp.zeros_like(v, dtype=jnp.complex64) for v in initial.cpml_psi_e_terms
-        )
-        nfields = len(self.names)
-        nhpsi = len(initial.cpml_psi_h_terms)
-        scales = tuple(
-            1.0 if name in self.e_names else _IMPEDANCE for name in self.names
-        )
-        scales += (dx,) * nhpsi + (_IMPEDANCE * dx,) * len(initial.cpml_psi_e_terms)
         self._zero_physics = zero
         indices = tuple(jnp.asarray(idx) for idx in self.design_indices)
-
-        def transition(physics, coefficients):
-            values = tuple(v / scale for v, scale in zip(physics, scales, strict=True))
-            state = initial._replace(
-                **dict(zip(self.names, values[:nfields], strict=True)),
-                cpml_psi_h_terms=values[nfields : nfields + nhpsi],
-                cpml_psi_e_terms=values[nfields + nhpsi :],
-            )
-            state = kernel.update_h(state, ctx, coefficients)
-            metallic = ctx.boundary.metallic
-            hx, hy, hz = kernels.apply_post_source_boundaries(
-                (state.hx, state.hy, state.hz),
-                (metallic.hx_mask, metallic.hy_mask, metallic.hz_mask),
-            )
-            state = state._replace(hx=hx, hy=hy, hz=hz)
-            state = kernel.update_e(state, ctx, coefficients)
-            ex, ey, ez = kernels.apply_post_source_boundaries(
-                (state.ex, state.ey, state.ez),
-                (metallic.ex_mask, metallic.ey_mask, metallic.ez_mask),
-            )
-            state = state._replace(ex=ex, ey=ey, ez=ez)
-            fields = tuple(getattr(state, name) for name in self.names)
-            values = fields + state.cpml_psi_h_terms + state.cpml_psi_e_terms
-            return tuple(v * scale for v, scale in zip(values, scales, strict=True))
 
         def run(coefficients, source, frequencies):
             frequency = jnp.mean(frequencies)
@@ -469,8 +481,7 @@ class SpectralAdjoint:
         """
         assert self.last_diagnostics is not None  # populated by the custom VJP forward
         sources = self._adjoint_sources(grad_re, grad_im)
-        eps = self.problem._permittivity(density, beta)
-        coefficients = topology_coefficients(self.program, eps, self.problem._mask)
+        coefficients = self.problem._coefficients(density, beta)
         material = tuple(np.asarray(v) for v in self._material_map(density, beta))
         cotangent = tuple(np.zeros_like(v, dtype=np.float64) for v in material)
         adjoint_tails = []

@@ -1,0 +1,92 @@
+{
+  "paper": "arXiv:2607.08159v3",
+  "supplement": "S2.2/Table S1; S2.4/Eqs S5-S6",
+  "pdf_sha256": "6f8b1de5961c0dc1b2b2916d8d99dd4f86796f1298a2a283c2fe11addf8d46b1",
+  "source_archive_files": [
+    "00README.json",
+    "arXiv_nyquist_manuscript.tex",
+    "arXiv_nyquist_SI.tex",
+    "figures",
+    "reference.bib"
+  ],
+  "simulation_source_in_archive": false,
+  "authors_optimized_layout_available": false,
+  "reproduced_profile": "supplement_S2_fixed_design_benchmark",
+  "exact_published_result_reproduced": false,
+  "published": {
+    "physical_size_um": [
+      5.2,
+      4.0
+    ],
+    "pml_um": 0.7,
+    "design_size_um": [
+      5.0,
+      0.2
+    ],
+    "eps_bounds": [
+      1,
+      6
+    ],
+    "material_grid_xy": [
+      501,
+      15
+    ],
+    "resolution_nm": 10,
+    "courant": 0.5,
+    "dt_a_over_c": 0.005,
+    "fc_c_over_a": 1.714286,
+    "fwidth_c_over_a": 0.571429,
+    "cutoff": 5,
+    "source_y_um": -1.85,
+    "focal_offset_above_design_um": 3.33,
+    "min_time_a_over_c": 67.5,
+    "max_time_a_over_c": 2000,
+    "decay_window_a_over_c": 10,
+    "energy_decay_ratio": 0.0001,
+    "strides": [
+      1,
+      24
+    ]
+  },
+  "reconstruction_choices": {
+    "seed": 0,
+    "rng": "PCG64 uniform mirrored half-grid",
+    "layer_center_y_um": -1.5,
+    "source_span_um": 5.2,
+    "sheet_current_amplitude": 1.0
+  },
+  "executed_configuration": {
+    "seed": 0,
+    "layer_center_y_um": -1.5,
+    "source_span_um": 5.2,
+    "resolution_nm": 10.0,
+    "core_width_um": 5.2,
+    "core_height_um": 4.0,
+    "pml_um": 0.7,
+    "design_width_um": 5.0,
+    "design_height_um": 0.2,
+    "focal_distance_um": 3.33,
+    "source_y_um": -1.85,
+    "courant": 0.5,
+    "frequency_c_over_a": 1.714286,
+    "frequency_width_c_over_a": 0.571429,
+    "cutoff": 5.0,
+    "minimum_time_a_over_c": 67.5,
+    "maximum_time_a_over_c": 2000.0,
+    "decay_window_a_over_c": 10.0,
+    "decay_energy_ratio": 0.0001,
+    "control_shape_yx": [
+      15,
+      501
+    ]
+  },
+  "actual_steps": 14007,
+  "actual_horizon_a_over_c": 70.035,
+  "meep_reference_executed": false,
+  "main_text_profile_not_substituted": {
+    "dt_fs": 0.02335,
+    "cfl": 0.99,
+    "metalens_stride": 34,
+    "lambda_min_nm": 490
+  }
+}

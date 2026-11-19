@@ -1,0 +1,38 @@
+{
+  "configuration": {
+    "seed": 0,
+    "layer_center_y_um": -1.5,
+    "resolution_nm": 10,
+    "source_span_um": 5.2,
+    "pml_um": 0.7,
+    "core_width_um": 5.2,
+    "core_height_um": 4.0,
+    "design_width_um": 5.0,
+    "design_height_um": 0.2,
+    "numerical_aperture": 0.6,
+    "source_y_um": -1.85,
+    "frequency_c_over_a": 1.714286,
+    "frequency_width_c_over_a": 0.571429,
+    "cutoff": 5.0,
+    "time_steps": 6000,
+    "source_profile": "sinc_hamming",
+    "source_duration_fs": 100.0,
+    "excitation_wavelengths_nm": [
+      490.0,
+      710.0
+    ]
+  },
+  "dtau": 0.0070001538943,
+  "courant": 0.70001538943,
+  "cell_size_um": [
+    6.6,
+    5.4
+  ],
+  "focal_y_um": 1.933333333333334,
+  "incident_y_um": -1.75,
+  "binary_sha256": "9a32d3511c59c5c691287b5bbbe1ac47ba97a6951c5baf1902fe903c58476fc0",
+  "source_current_sha256": "f55dbaf60a6ce8652fa0fa8b059635b2b28928fd2ffb535b720822bc0521ba13",
+  "reference_aperture_um": 5.0,
+  "time_unit_seconds": 3.3356409519815205e-15,
+  "geometry_representation": "exact binary cell rectangles; Meep native subpixel averaging"
+}

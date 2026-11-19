@@ -131,7 +131,7 @@ design = opt.InverseDesign(
     simulation=simulation,
     design_region=region,
     output_monitor_names=["input", "output"],
-    gradient_backend="adjoint",  # or "autodiff"
+    gradient_backend="frequency",  # or "autodiff"
 )
 
 
@@ -297,3 +297,227 @@ The script writes GDS masks, boundary zooms, an interpolation comparison, and
 measured transmission to the ignored `results/gds-export/` directory. Revalidate
 geometry changes and GDS quantization separately from mesh convergence; smoother
 contours alone do not establish better performance.
+
+## Focal field-intensity objectives
+
+`FieldIntensity` binds a single recorded DFT component to a fixed spatial
+weight vector and a positive reference intensity for every monitor frequency:
+
+```python
+from beamz.optimization import FieldIntensity, TopologyProblem
+
+objective = FieldIntensity(
+    "focus",
+    spatial_weights=tuple(focal_window_weights),
+    reference_intensity=tuple(empty_domain_intensity),
+    component="Ez",
+)
+problem = TopologyProblem(
+    simulation,
+    topology,
+    objective,
+    gradient_backend="frequency",
+    material_sampling="nearest",
+)
+value, gradient = problem.value_and_grad(density)
+```
+
+Weights follow flattened monitor point order and are normalized to sum to one.
+References follow the monitor's configured frequency order. The result is a mean
+intensity ratio, not power efficiency. References are fixed calibration values;
+no extra source-spectrum normalization is applied. Use this objective through
+`TopologyProblem`, rather than the modal `simulation_data` callback API. Terms
+can be combined using scalar weights and objective arithmetic.
+
+Two-dimensional fixed `GaussianSource` collections are supported for intensity
+objectives. Their truncated injection supports, including a two-cell material
+sampling margin, must stay outside the design. Modal objectives retain their
+single mode/beam-source requirement. Spectral runs retain the existing pulse
+decay, full-run rectangular DFT, lossless-material and boundary restrictions.
+
+The default `material_sampling="linear"` averages design cell values onto Yee
+supports while preserving fixed raster interfaces. For a homogeneous 2D
+background design without fixed structures, `"nearest"` reproduces the low-level
+cell material sampler. Match the sampling choice when comparing gradients.
+The [2D metalens notebook](../../examples/notebooks/topology_metalens_2d.ipynb)
+includes an executed time-domain/spectral comparison and separate mesh studies.
+
+## Full-sampling time-domain adjoint reference
+
+Use `TopologyProblem(..., gradient_backend="time")` for the explicit
+2D discrete time-domain adjoint. The objective and material sampling are the
+same as for `"autodiff"` and `"frequency"`. At stride one it stores design-region electric-field
+increments at every timestep, synthesizes the monitor cotangent at each forward
+observation time, and accumulates the material derivative during one reverse
+Yee/CPML sweep. JAX transposes individual linear steps and differentiates the
+objective/material map; it does not differentiate either time loop.
+
+This backend differentiates the finite-duration experiment, including
+finite-window endpoint effects, so it does not require fields to decay. It currently
+retains the lossless, source-free/CPML-free design-region, nonperiodic,
+full-run rectangular DFT restrictions. Only 2D is enabled for this milestone.
+`gradient_diagnostics` reports stride 1, step counts, retained design-history
+values and bytes, and one adjoint solve. It retains no adjoint history. Stride one provides the full-sampling reference for the explicit sampling
+option below. Monitor/objective costs still depend on the frequency count.
+
+### Explicit temporal sampling
+
+```python
+problem = TopologyProblem(
+    simulation,
+    topology,
+    objective,
+    gradient_backend="time",
+    material_sampling="nearest",
+    sampling_stride=4,
+)
+value, approximate_gradient = problem.value_and_grad(density)
+```
+
+Stride one retains the exact finite-horizon reference. For stride k > 1,
+retain fine-step electric increments at indices 0, k, 2k, … and accumulate the
+corresponding adjoint overlap with weight `min(k, T - index)`. This is left
+rectangle quadrature of the discrete sensitivity sum: each sample represents a
+block of fine timesteps. The last partial block has its actual length. No coarse
+finite difference of E is used, no full history is formed before decimation,
+and the forward/adjoint FDTD and monitor observations still run at every step.
+The method follows the sampled-overlap idea in
+[Park et al., section 4](https://arxiv.org/html/2607.08159#S4.SS2), using the
+increment form of this solver's discrete material sensitivity.
+
+The objective value is unchanged by the storage cadence; the gradient is
+approximate for k > 1. Finite windows and weak spectral tails invalidate a
+blanket accuracy guarantee from the source center frequency or bandwidth alone.
+Aliasing error can be nonmonotonic with stride. Automatic calculation from an explicit bandwidth bound is now available (below);
+it does not infer that bound. Validate the chosen stride against stride one for
+the problem and accuracy tolerance of interest. Explicit strides must be positive
+integers no larger than the step count and are only accepted for the time backend.
+
+Diagnostics include `sampled_timesteps`, `last_sample_weight`,
+`sample_interval_seconds`, `gradient_is_approximate`, and retained design-history
+values/bytes. They describe forward design buffers, not peak process/device
+memory. The metalens example includes an executed stride sweep, an intentionally
+undersampled case, finite-difference checks, and warmed CPU runtimes.
+
+## Frequency-free time-integrated objectives
+
+For broadband focusing without a target-frequency list, use an interval-one
+slice or 2D point `FieldRecorder` and `TimeIntegratedIntensity`:
+
+```python
+from beamz import FieldRecorder
+from beamz.optimization import TimeIntegratedIntensity, TopologyProblem
+
+# Replace the DFT monitor with this recorder in both calibration and device runs.
+recorder = FieldRecorder(
+    ("Ez",),
+    interval=1,
+    name="focus_time",
+    center=focal_center,
+    size=focal_size,
+)
+objective = TimeIntegratedIntensity(
+    "focus_time",
+    spatial_weights=tuple(focal_weights),
+    reference_integral=empty_domain_integral,
+    component="Ez",
+)
+problem = TopologyProblem(
+    simulation,
+    topology,
+    objective,
+    gradient_backend="time",
+    overlap_form="field",
+    sampling_stride="auto",
+    sampling_max_frequency=3.6e14,  # supplied bound covering forward AND adjoint
+    sampling_safety_factor=1.25,
+)
+value, gradient = problem.value_and_grad(density)
+```
+
+With a positive reference, the objective is `dt * sum_t sum_p(w_p * |E(t,p)|²) / reference_integral`.
+The default `reference_integral=None` instead returns the raw time integral.
+For the supplementary S2 paper benchmark, use one point (`size=(0, 0, 0)`),
+unit spatial weight, and multiply the raw objective by `0.5`; no empty-domain
+calibration is needed. See the [paper reconstruction](../../examples/paper_nyquist/PROVENANCE.md).
+With `reference_integral=None` (the default), the objective is the raw integral
+without division. For the paper S2 objective use
+`0.5 * TimeIntegratedIntensity("focus", (1.0,), reference_integral=None)`
+with a 2D point recorder (`size=(0, 0)`).
+
+Spatial weights are normalized to sum to one; an explicitly supplied positive reference
+integral has units field squared times seconds. Calibrate it with an identical
+source/time/monitor configuration and no lens, using unnormalized real field
+recordings. This is an intensity-integral ratio, not electromagnetic energy or
+focusing efficiency. It weights the emitted pulse spectrum implicitly and is a
+different objective from an average of selected frequency-domain ratios.
+Recorder sample positions can differ from DFT monitor positions; build weights
+on the actual recorder geometry rather than copying a DFT weight vector.
+
+No DFT accumulation or target-frequency list is needed for this path. The
+adjoint forcing is the derivative of the recorded time signal's objective,
+transposed through the same recorder interpolation as ordinary forward runs.
+The scalar objective and material map are differentiated; neither FDTD loop is
+differentiated. Calibration is fixed during design updates. Small monitor time
+traces and their cotangents are retained in addition to sampled design fields;
+`recorded_trace_bytes` reports the forward trace buffer separately. Adding DFT
+monitors or mixed spectral objectives reintroduces their frequency-dependent
+costs. `.spectra()` rejects time-integrated objectives rather than labeling time
+samples as frequencies. Both autodiff and time support this objective;
+the spectral backend rejects it. Objective arithmetic and TopologyProblem's
+optimizer/checkpoint workflow are supported.
+
+### Automatic stride and declared bandwidth
+
+`sampling_stride="auto"` requires `sampling_max_frequency` in Hz. It
+computes `max(1, floor(1/(2*f_max*safety*dt)))`, capped at the finite step count.
+The safety multiplier defaults to 1.1 and must be at least one. The bound is a
+user-supplied assumption covering relevant forward and adjoint responses,
+including spectral tails; this API does not discover or certify it. A source
+center frequency or sampled objective's largest frequency alone is insufficient.
+An explicit integer stride remains an override for validation, including aliasing
+experiments. Diagnostics distinguish the requested and resolved stride and
+report compliance with the supplied, safety-adjusted bound. Compliance is not
+a guarantee of a particular gradient-error tolerance. Stride one always remains
+the reference for finite-window tests.
+
+### Field overlap and finite-window boundary terms
+
+`overlap_form="increment"` preserves the earlier baseline. `"field"`
+stores forward `E_(i+1)` and uses the adjacent fine-step dual difference:
+
+```
+-sum_i lambda_i * (E_(i+1) - E_i) / eps
+ = sum_i E_(i+1) * (lambda_(i+1) - lambda_i) / eps
+```
+
+This discrete summation by parts assumes zero initial electric fields and
+extends the post-step dual by `lambda_T=0`. Its final term retains the terminal
+boundary contribution. During the reverse loop, keep the previous iteration's
+electric dual before transposition to obtain `lambda_(i+1)`; the propagated
+`A.T * lambda_(i+1)` is not that quantity. Material-map VJPs return the density
+gradient after overlap accumulation. This field/dual-difference form is the
+solver's discrete adaptation of the paper's field-based overlap, not an identity
+between its physical adjoint field and this solver's dual arrays.
+
+Both forms match finite-horizon autodiff at stride one, including non-decayed
+runs. With stride k, each samples its own overlap with the same k-step rectangle
+weights and shortened tail weight. Discrete summation by parts and downsampling
+do not commute; the two sampled approximations are therefore checked separately.
+The frequency-free metalens example tests both forms and includes a short
+optimization comparison. 3D, non-lossless design materials and periodic
+boundaries remain outside this time-adjoint implementation.
+
+### Gradient API names
+
+`gradient_backend` accepts `"autodiff"`, `"frequency"`, or `"time"`.
+For the time backend, `sampling_stride=1` retains every design-field sample;
+`sampling_stride="auto"` calculates a Nyquist stride from
+`sampling_max_frequency` (Hz) and `sampling_safety_factor` (default 1.1).
+`overlap_form="increment"` or `"field"` selects the overlap formulation.
+
+The pre-existing backend name `"adjoint"` remains a deprecated alias for
+`"frequency"`. The branch-only names `"time_adjoint"`, `adjoint_sampling_stride`,
+`adjoint_max_frequency`, `adjoint_sampling_safety`, and `adjoint_overlap_form`
+are removed. Historical saved result files retain their original backend labels;
+the numerical results are unchanged.

@@ -78,3 +78,33 @@ scattering and is labeled apparent absorptance.
 The original notebook authors and research papers are credited in each notebook.
 The notebooks reproduce the physical experiments with Beamz code rather than
 including source notebook code or plots.
+
+## Adjoint reference problems
+
+- [Paper visible-band 2D metalens optimization](paper_nyquist_metalens_2d.ipynb):
+  the main-text 10 nm, NA 0.6 geometry, broadband Nyquist-adjoint optimization,
+  progressive binary projection, a 500–700 nm focusing-efficiency spectrum,
+  and focal profiles at five wavelengths. Includes executed reconstruction data
+  and an audit of published versus unpublished optimizer settings.
+
+- [2D broadband metalens](topology_metalens_2d.ipynb): a finite dielectric strip,
+  coherent line illumination, empty-domain focal-intensity normalization, and a
+  full-history autodiff gradient with directional finite differences. It includes
+  explicit time-domain and decay-checked spectral adjoint comparisons with matching material sampling,
+  executed CPU JAX outputs, convergence studies, an explicit-stride sampled-overlap accuracy/storage/runtime sweep, and an
+  intentionally aliased case. It also includes a genuinely time-domain intensity integral, automatic stride
+  calculation from a supplied bandwidth bound, the field-based overlap, and a
+  four-step optimization comparison.
+
+- [Paper supplementary S2 metalens](paper_nyquist_metalens_s2.ipynb): documented
+  10 nm visible-band benchmark, native 501 × 15 controls, raw point-field time
+  integral, and M=1/M=24 accuracy and retained-storage comparisons.
+  [Provenance and reconstruction choices](../paper_nyquist/PROVENANCE.md) distinguish
+  published settings from unavailable initialization and solver details.
+
+- [Paper S2 metalens benchmark](paper_nyquist_metalens_s2.ipynb): the published
+  10 nm mesh and 501 × 15 material controls, Gaussian line current, raw focal-point
+  integral, decay-selected horizon, and M=1/M=24 adjoint verification.
+  Unpublished initialization and placement choices are explicit in the
+  [provenance audit](../paper_nyquist/PROVENANCE.md). This is a fixed-design
+  reconstruction, not the paper’s optimized device.

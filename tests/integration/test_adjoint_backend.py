@@ -17,14 +17,14 @@ def base():
 
 def test_adjoint_optimizer_resume_and_backend_identity(base, tmp_path):
     adjoint = TopologyProblem(
-        base.simulation, base.topology, base.objective, gradient_backend="adjoint"
+        base.simulation, base.topology, base.objective, gradient_backend="frequency"
     )
     density = base.topology.initial_state().density
     full = adjoint.run(3, initial_density=density)
     path = tmp_path / "adjoint.npz"
     partial = adjoint.run(3, initial_density=density, stop_after=1, checkpoint=path)
     fresh = TopologyProblem(
-        base.simulation, base.topology, base.objective, gradient_backend="adjoint"
+        base.simulation, base.topology, base.objective, gradient_backend="frequency"
     )
     resumed = fresh.run(3, resume=fresh.load(path))
     assert partial.completed_steps == 1
@@ -36,7 +36,7 @@ def test_adjoint_optimizer_resume_and_backend_identity(base, tmp_path):
         base.simulation,
         base.topology,
         base.objective,
-        gradient_backend="adjoint",
+        gradient_backend="frequency",
         adjoint_decay_tolerance=1e-5,
     )
     with pytest.raises(ValueError, match="different optimization problem"):
@@ -46,7 +46,7 @@ def test_adjoint_optimizer_resume_and_backend_identity(base, tmp_path):
 
 def test_zero_objective_skips_adjoint_runs(base):
     adjoint = TopologyProblem(
-        base.simulation, base.topology, 0 * base.objective, gradient_backend="adjoint"
+        base.simulation, base.topology, 0 * base.objective, gradient_backend="frequency"
     )
     value, gradient = adjoint.value_and_grad(base.topology.initial_state().density)
     assert value == 0
@@ -57,7 +57,7 @@ def test_zero_objective_skips_adjoint_runs(base):
 def test_rejects_undecayed_forward_and_adjoint(base):
     short = base.simulation.updated_copy(run_time=80e-15)
     adjoint = TopologyProblem(
-        short, base.topology, base.objective, gradient_backend="adjoint"
+        short, base.topology, base.objective, gradient_backend="frequency"
     )
     with pytest.raises(ValueError, match="forward pulse has not decayed"):
         adjoint.value_and_grad(base.topology.initial_state().density)
@@ -67,7 +67,7 @@ def test_rejects_undecayed_forward_and_adjoint(base):
         base.simulation,
         base.topology,
         base.objective,
-        gradient_backend="adjoint",
+        gradient_backend="frequency",
         adjoint_decay_tolerance=1e-6,
     )
     with pytest.raises(ValueError, match="adjoint pulse has not decayed"):
@@ -80,7 +80,7 @@ def test_rejects_downsampled_monitors(base):
     )
     with pytest.raises(ValueError, match="rectangular DFT"):
         TopologyProblem(
-            simulation, base.topology, base.objective, gradient_backend="adjoint"
+            simulation, base.topology, base.objective, gradient_backend="frequency"
         )
 
 
@@ -94,7 +94,7 @@ def test_spectral_adjoint_rejects_periodic_seams(base, boundary):
     )
     with pytest.raises(ValueError, match="adjoint.*periodic"):
         TopologyProblem(
-            simulation, base.topology, base.objective, gradient_backend="adjoint"
+            simulation, base.topology, base.objective, gradient_backend="frequency"
         )
     # The discrete autodiff path differentiates the ordinary seam update.
     problem = TopologyProblem(simulation, base.topology, base.objective)

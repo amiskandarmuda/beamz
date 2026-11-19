@@ -646,6 +646,32 @@ def _accumulate_dft(
     return d_re, d_im, d_w
 
 
+def sample_recorder_fields(spec, fields):
+    """Instantaneous signed samples on the recorder's compiled Yee geometry."""
+    values = []
+    for component, sign, shape, flat_idx, weights in zip(
+        spec.canonical_components,
+        spec.component_signs,
+        spec.field_shapes,
+        spec.field_interp_flat_idx,
+        spec.field_interp_weights,
+        strict=True,
+    ):
+        value = (
+            jnp.sum(
+                fields[component][
+                    sampling_coordinates(flat_idx, fields[component].shape)
+                ]
+                * weights,
+                axis=-1,
+            ).reshape(shape)
+            if flat_idx.size
+            else fields[component][tuple(slice(0, size) for size in shape)]
+        )
+        values.append(value * sign)
+    return tuple(values)
+
+
 def _record_fields(program, state, abs_step, t_phys, fields):
     """Update every compiled FieldRecorder and return replacement state members."""
     recorded_fields = list(state.recorded_fields)
@@ -662,31 +688,12 @@ def _record_fields(program, state, abs_step, t_phys, fields):
             count < capacity
         )
         slot = jnp.minimum(count, capacity - 1)
-        for component, sign, buffer_index, shape, flat_idx, weights in zip(
-            spec.canonical_components,
-            spec.component_signs,
-            spec.field_buffer_indices,
-            spec.field_shapes,
-            spec.field_interp_flat_idx,
-            spec.field_interp_weights,
-            strict=True,
+        for buffer_index, value in zip(
+            spec.field_buffer_indices, sample_recorder_fields(spec, fields), strict=True
         ):
-            value = (
-                jnp.sum(
-                    fields[component][
-                        sampling_coordinates(flat_idx, fields[component].shape)
-                    ]
-                    * weights,
-                    axis=-1,
-                ).reshape(shape)
-                if flat_idx.size
-                else fields[component][tuple(slice(0, size) for size in shape)]
-            )
             recorded_fields[buffer_index] = jax.lax.cond(
                 should_record,
-                lambda buffer, value=value * sign, slot=slot: buffer.at[slot].set(
-                    value
-                ),
+                lambda buffer, value=value, slot=slot: buffer.at[slot].set(value),
                 lambda buffer: buffer,
                 recorded_fields[buffer_index],
             )

@@ -5,7 +5,11 @@ from __future__ import annotations
 import jax.numpy as jnp
 import numpy as np
 
-from beamz.lattice import canonical_component_2d, component_axis_offsets_3d
+from beamz.lattice import (
+    canonical_component_2d,
+    component_axis_offsets_3d,
+    sample_voxel_grid_at_component_2d,
+)
 from beamz.simulation.kernels import precompute_e_update_coefficients
 
 # Histories created before the material/source/projection and observation-clock
@@ -35,7 +39,7 @@ def _cell_centers_to_yee(values, component, polarization):
     return values
 
 
-def topology_yee_permittivity(program, permittivity, mask):
+def topology_yee_permittivity(program, permittivity, mask, *, sampling="linear"):
     """Paint design cells onto Yee supports, preserving fixed raster interfaces.
 
     Interpolate neighboring design cells at staggered locations. Blend partially
@@ -43,6 +47,17 @@ def topology_yee_permittivity(program, permittivity, mask):
     preserves reflection symmetry and positive material bounds; JAX applies its
     exact transpose when returning gradients to design cells.
     """
+    if sampling == "nearest":
+        if program.config.is_3d:
+            raise ValueError("Nearest topology sampling currently supports 2D only.")
+        return tuple(
+            sample_voxel_grid_at_component_2d(
+                permittivity, c, "xy", program.config.polarization_2d
+            )
+            for c in ("Ex", "Ey", "Ez")
+        )
+    if sampling != "linear":
+        raise ValueError("Unknown topology material sampling.")
     values = []
     density_dtype = jnp.asarray(permittivity).dtype
     selected = jnp.asarray(mask, dtype=density_dtype)
@@ -61,13 +76,13 @@ def topology_yee_permittivity(program, permittivity, mask):
     return tuple(values)
 
 
-def topology_coefficients(program, permittivity, mask):
-    """Bind scalar design permittivity to an existing JAX execution plan."""
+def coefficients_from_yee_permittivity(program, yee_permittivity):
+    """Bind the canonical electric Yee material arrays to a fixed program."""
     updates = {}
     for axis, component, eps in zip(
         "xyz",
         ("Ex", "Ey", "Ez"),
-        topology_yee_permittivity(program, permittivity, mask),
+        yee_permittivity,
         strict=True,
     ):
         if program.config.is_3d:
@@ -85,10 +100,16 @@ def topology_coefficients(program, permittivity, mask):
     return program.coefficients._replace(**updates)
 
 
-def topology_material_grid(program, permittivity, mask):
+def topology_material_grid(
+    program, permittivity, mask, *, sampling="linear", yee_permittivity=None
+):
     """Detach the same material mapping for an independent ordinary simulation."""
     from dataclasses import replace
 
+    if yee_permittivity is None:
+        yee_permittivity = topology_yee_permittivity(
+            program, permittivity, mask, sampling=sampling
+        )
     original = program.grid.material_grid
     yee = dict(original.yee_materials)
     yee.update(
@@ -96,7 +117,7 @@ def topology_material_grid(program, permittivity, mask):
             f"eps_{axis}": np.asarray(value)
             for axis, value in zip(
                 "xyz",
-                topology_yee_permittivity(program, permittivity, mask),
+                yee_permittivity,
                 strict=True,
             )
         }

@@ -336,6 +336,12 @@ def compile_monitor_specs(
                     interp_indices.append(_empty_array())
                     interp_weights.append(_empty_array())
             elif fields.permittivity.ndim != 3:
+                point = all(abs(float(v)) < 1e-15 for v in monitor.size[:2])
+                point_coords = (
+                    tuple(np.asarray([v]) for v in monitor.center[:2])
+                    if point
+                    else None
+                )
                 for canonical in canonical_components:
                     flat_idx, weights = _compile_monitor_2d_interpolation(
                         monitor,
@@ -343,19 +349,20 @@ def compile_monitor_specs(
                         fields,
                         resolution,
                         field_shape=fields.permittivity.shape,
+                        sample_coords=point_coords,
                         grid=active_grid if use_geometry else None,
                         region=(
                             snap_axis_aligned_line_region_grid(
                                 monitor.start, monitor.end, active_grid
                             )
-                            if use_geometry
+                            if use_geometry and not point
                             else None
                         ),
                     )
                     if not flat_idx.size:
                         raise ValueError(
                             "A 2D FieldRecorder slice must be a non-empty "
-                            "axis-aligned line."
+                            "axis-aligned line or point."
                         )
                     shapes.append((int(flat_idx.shape[0]),))
                     interp_indices.append(flat_idx)

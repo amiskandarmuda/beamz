@@ -1,0 +1,222 @@
+{
+  "profile": "supplement_S2",
+  "paper_resolution": true,
+  "configuration": {
+    "seed": 0,
+    "layer_center_y_um": -1.5,
+    "source_span_um": 5.2,
+    "resolution_nm": 10.0,
+    "core_width_um": 5.2,
+    "core_height_um": 4.0,
+    "pml_um": 0.7,
+    "design_width_um": 5.0,
+    "design_height_um": 0.2,
+    "focal_distance_um": 3.33,
+    "source_y_um": -1.85,
+    "courant": 0.5,
+    "frequency_c_over_a": 1.714286,
+    "frequency_width_c_over_a": 0.571429,
+    "cutoff": 5.0,
+    "minimum_time_a_over_c": 67.5,
+    "maximum_time_a_over_c": 2000.0,
+    "decay_window_a_over_c": 10.0,
+    "decay_energy_ratio": 0.0001,
+    "control_shape_yx": [
+      15,
+      501
+    ]
+  },
+  "control_sha256": "a109fb69df5228a5fad02dd79765100693c38635b1545275927a96393c58aca6",
+  "objective": "0.5 * sum_n Ez(focal_point,t_n)^2 * dt; no window or empty normalization",
+  "objective_unit_conversion": "divide SI time integral and gradient by a/c to report Meep time units",
+  "termination": {
+    "decayed": true,
+    "checks": [
+      {
+        "time_a_over_c": 10.005,
+        "window_peak": 0.01468036680901097,
+        "global_peak": 0.01468036680901097,
+        "ratio": 1.0
+      },
+      {
+        "time_a_over_c": 20.01,
+        "window_peak": 0.2734062555917127,
+        "global_peak": 0.2734062555917127,
+        "ratio": 1.0
+      },
+      {
+        "time_a_over_c": 30.015,
+        "window_peak": 0.00010385904497451151,
+        "global_peak": 0.2734062555917127,
+        "ratio": 0.00037987077051231745
+      },
+      {
+        "time_a_over_c": 40.02,
+        "window_peak": 7.808768157306254e-06,
+        "global_peak": 0.2734062555917127,
+        "ratio": 2.8561044224852577e-05
+      },
+      {
+        "time_a_over_c": 50.025,
+        "window_peak": 9.058718842081068e-07,
+        "global_peak": 0.2734062555917127,
+        "ratio": 3.313281483803639e-06
+      },
+      {
+        "time_a_over_c": 60.03,
+        "window_peak": 9.501995810105497e-08,
+        "global_peak": 0.2734062555917127,
+        "ratio": 3.475412729507976e-07
+      },
+      {
+        "time_a_over_c": 70.035,
+        "window_peak": 1.1939558523310108e-08,
+        "global_peak": 0.2734062555917127,
+        "ratio": 4.366966109634256e-08
+      }
+    ],
+    "steps": 14007
+  },
+  "reference": "autodiff",
+  "rows": [
+    {
+      "backend": "autodiff",
+      "stride": 1,
+      "overlap": "increment",
+      "value_si_seconds": 7.255966923426483e-16,
+      "value_a_over_c": 0.2175284159140723,
+      "gradient_error_vs_reference": 0.0,
+      "first_call_seconds": 53.42915745799837,
+      "diagnostics": null
+    },
+    {
+      "backend": "time_adjoint",
+      "stride": 1,
+      "overlap": "increment",
+      "value_si_seconds": 7.255966923426483e-16,
+      "value_a_over_c": 0.2175284159140723,
+      "gradient_error_vs_reference": 1.570439206161018e-05,
+      "first_call_seconds": 34.77228979198844,
+      "diagnostics": {
+        "backend": "time_adjoint",
+        "overlap_form": "increment",
+        "history_representation": "electric_increment",
+        "requested_sampling_stride": 1,
+        "declared_max_frequency_hz": null,
+        "sampling_safety": 1.1,
+        "declared_nyquist_stride": null,
+        "sampling_within_declared_bound": null,
+        "sampling_stride": 1,
+        "gradient_is_approximate": false,
+        "sampled_timesteps": 14007,
+        "sample_interval_seconds": 1.66782047599076e-17,
+        "last_sample_weight": 1,
+        "quadrature": "left_rectangle_with_partial_tail",
+        "forward_timesteps": 14007,
+        "adjoint_solves": 1,
+        "recorded_trace_bytes": 56028,
+        "dft_frequencies": 0,
+        "stored_design_history_values": 147367647,
+        "stored_design_history_bytes": 589470588,
+        "adjoint_timesteps": 14007
+      }
+    },
+    {
+      "backend": "time_adjoint",
+      "stride": 24,
+      "overlap": "increment",
+      "value_si_seconds": 7.255966923426483e-16,
+      "value_a_over_c": 0.2175284159140723,
+      "gradient_error_vs_reference": 1.6018658873088766e-05,
+      "first_call_seconds": 71.53505141699861,
+      "diagnostics": {
+        "backend": "time_adjoint",
+        "overlap_form": "increment",
+        "history_representation": "electric_increment",
+        "requested_sampling_stride": 24,
+        "declared_max_frequency_hz": null,
+        "sampling_safety": 1.1,
+        "declared_nyquist_stride": null,
+        "sampling_within_declared_bound": null,
+        "sampling_stride": 24,
+        "gradient_is_approximate": true,
+        "sampled_timesteps": 584,
+        "sample_interval_seconds": 4.002769142377824e-16,
+        "last_sample_weight": 15,
+        "quadrature": "left_rectangle_with_partial_tail",
+        "forward_timesteps": 14007,
+        "adjoint_solves": 1,
+        "recorded_trace_bytes": 56028,
+        "dft_frequencies": 0,
+        "stored_design_history_values": 6144264,
+        "stored_design_history_bytes": 24577056,
+        "adjoint_timesteps": 14007
+      }
+    },
+    {
+      "backend": "time_adjoint",
+      "stride": 24,
+      "overlap": "field",
+      "value_si_seconds": 7.255966923426483e-16,
+      "value_a_over_c": 0.2175284159140723,
+      "gradient_error_vs_reference": 1.6767919093878218e-05,
+      "first_call_seconds": 86.66735616599908,
+      "diagnostics": {
+        "backend": "time_adjoint",
+        "overlap_form": "field",
+        "history_representation": "electric_field",
+        "requested_sampling_stride": 24,
+        "declared_max_frequency_hz": null,
+        "sampling_safety": 1.1,
+        "declared_nyquist_stride": null,
+        "sampling_within_declared_bound": null,
+        "sampling_stride": 24,
+        "gradient_is_approximate": true,
+        "sampled_timesteps": 584,
+        "sample_interval_seconds": 4.002769142377824e-16,
+        "last_sample_weight": 15,
+        "quadrature": "left_rectangle_with_partial_tail",
+        "forward_timesteps": 14007,
+        "adjoint_solves": 1,
+        "recorded_trace_bytes": 56028,
+        "dft_frequencies": 0,
+        "stored_design_history_values": 6144264,
+        "stored_design_history_bytes": 24577056,
+        "adjoint_timesteps": 14007
+      }
+    }
+  ],
+  "finite_differences": [
+    {
+      "step": 0.02,
+      "derivative_si_seconds": 9.239673616666323e-17,
+      "relative_errors": {
+        "('autodiff', 1, 'increment')": 1.7019029481639912e-05,
+        "('time_adjoint', 1, 'increment')": 1.4190743731546195e-06,
+        "('time_adjoint', 24, 'increment')": 1.1665520225684313e-06,
+        "('time_adjoint', 24, 'field')": 1.1962659179367338e-06
+      }
+    },
+    {
+      "step": 0.01,
+      "derivative_si_seconds": 9.239805965564332e-17,
+      "relative_errors": {
+        "('autodiff', 1, 'increment')": 3.134256030598057e-05,
+        "('time_adjoint', 1, 'increment')": 1.5742828647736033e-05,
+        "('time_adjoint', 24, 'increment')": 1.5490309914223078e-05,
+        "('time_adjoint', 24, 'field')": 1.552002338397624e-05
+      }
+    }
+  ],
+  "exact_published_result_reproduced": false,
+  "reconstruction_choices": [
+    "seed and PCG64 uniform mirrored controls",
+    "absolute design-layer y center",
+    "source span and default unit source amplitude"
+  ],
+  "solver_differences": [
+    "BeamZ CPML versus Meep PML",
+    "Meep subpixel/interface conventions have not been cross-validated"
+  ],
+  "meep_reference_executed": false
+}

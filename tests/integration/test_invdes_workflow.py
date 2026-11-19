@@ -43,7 +43,7 @@ def design():
     )
 
 
-@pytest.mark.parametrize("backend", ["autodiff", "adjoint"])
+@pytest.mark.parametrize("backend", ["autodiff", "frequency"])
 @pytest.mark.parametrize("post_process_fn", [transmission, phase_objective])
 def test_differentiable_user_objective(design, backend, post_process_fn):
     design = design.updated_copy(gradient_backend=backend)
@@ -232,7 +232,7 @@ def test_checkpoint_rejects_vector_valued_scalar_history(design, tmp_path):
             optimizer.load_result(path, transmission)
 
 
-@pytest.mark.parametrize("backend", ["autodiff", "adjoint"])
+@pytest.mark.parametrize("backend", ["autodiff", "frequency"])
 @pytest.mark.parametrize("store_full_results", [True, False])
 def test_scheduled_resume_and_material_history(
     design, tmp_path, backend, store_full_results
@@ -292,7 +292,7 @@ def test_scheduled_resume_and_material_history(
         ).load_result(path, objective)
 
 
-@pytest.mark.parametrize("backend", ["autodiff", "adjoint"])
+@pytest.mark.parametrize("backend", ["autodiff", "frequency"])
 def test_builtin_objectives_share_callback_api_and_gradient(design, backend):
     design = design.updated_copy(gradient_backend=backend)
     params = design.design_region.initial_parameters

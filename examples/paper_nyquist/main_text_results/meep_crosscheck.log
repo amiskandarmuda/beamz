@@ -1,0 +1,64 @@
+-----------
+Initializing structure...
+time for choose_chunkdivision = 0.000138044 s
+Working in 2D dimensions.
+Computational cell is 6.6 x 5.4 x 0 with resolution 100
+time for set_epsilon = 0.1447 s
+-----------
+on time step 2983 (time=20.8815), 0.00134122 s/step
+run 0 finished at t = 42.0009233658 (6000 timesteps)
+AIR done 8.140835166996112
+-----------
+Initializing structure...
+time for choose_chunkdivision = 0.000714064 s
+Working in 2D dimensions.
+Computational cell is 6.6 x 5.4 x 0 with resolution 100
+     block, center = (-2.375,-1.595,0)
+          size (0.01,0.01,1e+20)
+          axes (1,0,0), (0,1,0), (0,0,1)
+          dielectric constant epsilon diagonal = (6,6,6)
+     block, center = (-2.355,-1.595,0)
+          size (0.01,0.01,1e+20)
+          axes (1,0,0), (0,1,0), (0,0,1)
+          dielectric constant epsilon diagonal = (6,6,6)
+     block, center = (-2.335,-1.595,0)
+          size (0.01,0.01,1e+20)
+          axes (1,0,0), (0,1,0), (0,0,1)
+          dielectric constant epsilon diagonal = (6,6,6)
+     block, center = (-2.23,-1.595,0)
+          size (0.1,0.01,1e+20)
+          axes (1,0,0), (0,1,0), (0,0,1)
+          dielectric constant epsilon diagonal = (6,6,6)
+     block, center = (-2.14,-1.595,0)
+          size (0.06,0.01,1e+20)
+          axes (1,0,0), (0,1,0), (0,0,1)
+          dielectric constant epsilon diagonal = (6,6,6)
+     block, center = (-2.06,-1.595,0)
+          size (0.08,0.01,1e+20)
+          axes (1,0,0), (0,1,0), (0,0,1)
+          dielectric constant epsilon diagonal = (6,6,6)
+     block, center = (-1.99,-1.595,0)
+          size (0.04,0.01,1e+20)
+          axes (1,0,0), (0,1,0), (0,0,1)
+          dielectric constant epsilon diagonal = (6,6,6)
+     block, center = (-1.925,-1.595,0)
+          size (0.03,0.01,1e+20)
+          axes (1,0,0), (0,1,0), (0,0,1)
+          dielectric constant epsilon diagonal = (6,6,6)
+     block, center = (-1.74,-1.595,0)
+          size (0.32,0.01,1e+20)
+          axes (1,0,0), (0,1,0), (0,0,1)
+          dielectric constant epsilon diagonal = (6,6,6)
+     block, center = (-1.045,-1.595,0)
+          size (0.01,0.01,1e+20)
+          axes (1,0,0), (0,1,0), (0,0,1)
+          dielectric constant epsilon diagonal = (6,6,6)
+     ...(+ 594 objects not shown)...
+time for set_epsilon = 0.527253 s
+-----------
+on time step 3202 (time=22.4145), 0.00124929 s/step
+run 0 finished at t = 42.0009233658 (6000 timesteps)
+DEVICE done 8.179051250001066
+examples/paper_nyquist/main_text_results/meep_crosscheck.json
+
+Elapsed run time = 16.3870 s

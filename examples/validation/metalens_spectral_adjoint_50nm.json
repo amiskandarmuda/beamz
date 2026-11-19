@@ -1,0 +1,39 @@
+{
+  "dx_um": 0.05,
+  "duration_fs": 400,
+  "reference_value": 1.4203121662139893,
+  "autodiff_value": 1.4203121662139893,
+  "spectral_value": 1.4203119277954102,
+  "gradient_relative_error": 6.765731995983515e-06,
+  "finite_differences": [
+    {
+      "step": 0.02,
+      "finite_difference": 0.14786720275878906,
+      "spectral_derivative": 0.14784708619117737,
+      "relative_error": 0.00013604482425024186
+    },
+    {
+      "step": 0.01,
+      "finite_difference": 0.14786124229431152,
+      "spectral_derivative": 0.14784708619117737,
+      "relative_error": 9.573910589752892e-05
+    }
+  ],
+  "diagnostics": {
+    "terminal_field_ratio": 3.104796917341446e-07,
+    "decay_tolerance": 0.0001,
+    "adjoint_solves": 3,
+    "source_grouping": "frequency",
+    "adjoint_terminal_field_ratios": [
+      3.0311013688333333e-05,
+      1.663887633185368e-05,
+      1.4255577298172284e-05
+    ],
+    "adjoint_timesteps": [
+      3571,
+      3571,
+      3571
+    ],
+    "stored_design_dft_values": 5103
+  }
+}

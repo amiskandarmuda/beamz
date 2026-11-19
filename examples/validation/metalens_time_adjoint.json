@@ -1,0 +1,29 @@
+{
+  "duration_fs": 160,
+  "reference_value": 1.3921173810958862,
+  "time_adjoint_value": 1.3921173810958862,
+  "gradient_relative_error": 1.287773216063215e-06,
+  "finite_differences": [
+    {
+      "step": 0.02,
+      "finite_difference": 0.2728968858718872,
+      "predicted": 0.27290579676628113,
+      "relative_error": 3.2652972075702476e-05
+    },
+    {
+      "step": 0.01,
+      "finite_difference": 0.2729833126068115,
+      "predicted": 0.27290579676628113,
+      "relative_error": 0.0002839581650254372
+    }
+  ],
+  "diagnostics": {
+    "backend": "time_adjoint",
+    "sampling_stride": 1,
+    "forward_timesteps": 715,
+    "adjoint_solves": 1,
+    "stored_design_history_values": 322465,
+    "stored_design_history_bytes": 1289860,
+    "adjoint_timesteps": 715
+  }
+}
